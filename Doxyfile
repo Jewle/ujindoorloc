@@ -1,0 +1,24 @@
+# Doxygen: сборка документации исследовательской программы UJIndoorLoc.
+# Запуск из этого каталога:  doxygen Doxyfile   -> docs/html/index.html
+PROJECT_NAME           = "UJIndoorLoc research"
+PROJECT_BRIEF          = "Точки, heatmap классов, исследование SVD и критерия Фишера"
+OUTPUT_DIRECTORY       = docs
+OUTPUT_LANGUAGE        = Russian
+INPUT                  = main.py ujiapp README.md
+USE_MDFILE_AS_MAINPAGE = README.md
+RECURSIVE              = YES
+FILE_PATTERNS          = *.py *.md
+INPUT_ENCODING         = UTF-8
+EXTRACT_ALL            = YES
+EXTRACT_PRIVATE        = YES
+EXTRACT_STATIC         = YES
+JAVADOC_AUTOBRIEF      = YES
+PYTHON_DOCSTRING       = YES
+OPTIMIZE_OUTPUT_JAVA   = YES
+SOURCE_BROWSER         = YES
+GENERATE_HTML          = YES
+GENERATE_LATEX         = NO
+HAVE_DOT               = NO
+CLASS_GRAPH            = YES
+QUIET                  = YES
+WARN_IF_UNDOCUMENTED   = YES
