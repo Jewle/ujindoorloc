@@ -16,6 +16,8 @@
 - RankStudy — прогон одного представления по всем рангам;
 - UserGroupCheck — проверка обобщения по USERID;
 - FisherStudy — сетка «K лучших WAP по Фишеру x ранг»;
+- PrototypeStudy — эталоны классов (средние векторы) и распознавание по
+  скалярному произведению отпечатка с эталоном;
 - ReportFormatter — текст отчёта в том же формате, что печатал скрипт;
 - ExperimentRunner — весь эксперимент целиком, результат — ExperimentReport.
 
@@ -31,7 +33,7 @@ import numpy as np
 from . import config
 from .data import RssiNormalizer, UjiDataset
 from .math_core import (ClassificationMetrics, FisherCriterion, GroupSplitter,
-                        RssiMath, SubspaceClassifier)
+                        PrototypeClassifier, RssiMath, SubspaceClassifier)
 
 ## @brief Тип функции вывода строки отчёта.
 LogFn = Callable[[str], None]
@@ -50,6 +52,8 @@ class ExperimentConfig:
     group_check: bool = True
     ## @brief Выполнять ли исследование по Фишеру.
     fisher: bool = True
+    ## @brief Выполнять ли исследование эталонов (скалярное произведение).
+    prototypes: bool = True
     ## @brief Зерно генератора для фолдов USERID.
     seed: int = config.RESEARCH_SEED
     ## @brief Число фолдов USERID.
@@ -672,6 +676,107 @@ class FisherStudy:
 
 
 @dataclass
+class PrototypeResult:
+    """!
+    @brief Результаты распознавания по эталонам классов.
+    """
+    ## @brief Метки классов (порядок строк prototypes).
+    classes: np.ndarray
+    ## @brief Эталоны (13 x 520) в пространстве полного представления.
+    prototypes: np.ndarray
+    ## @brief Число train-векторов, усреднённых в каждом эталоне.
+    counts: np.ndarray
+    ## @brief Число валидационных отпечатков каждого класса.
+    val_counts: np.ndarray
+    ## @brief Строка итогов для скалярного произведения.
+    dot: RankResult
+    ## @brief Строка итогов для косинуса (эталоны единичной длины).
+    cosine: RankResult
+    ## @brief Точность по классам, скалярное произведение.
+    dot_per_class: np.ndarray
+    ## @brief Точность по классам, косинус.
+    cosine_per_class: np.ndarray
+
+
+class PrototypeStudy:
+    """!
+    @brief Исследование: эталон класса = среднее его векторов, распознавание
+    по скалярному произведению.
+
+    @details Векторы берутся в полном представлении (520 WAP -> [0, 1] ->
+    единичная энергия), как у full-520 SVD. Для каждого класса считается
+    эталон, затем каждый валидационный отпечаток скалярно умножается на все
+    13 эталонов и относится к классу с наибольшим произведением. Для
+    сравнения тот же расчёт повторяется с эталонами единичной длины
+    (косинус угла).
+    """
+
+    def __init__(self, normalizer: RssiNormalizer, log: LogFn):
+        """!
+        @brief Создаёт исследование.
+        @param normalizer Нормализатор RSSI.
+        @param log Вывод отчёта.
+        """
+        self.norm = normalizer
+        self.log = log
+
+    def _evaluate(self, name: str, clf: PrototypeClassifier, xtr, ytr, xva, yva):
+        """!
+        @brief Обучает один вариант и распознаёт валидацию.
+        @param name Имя варианта для таблиц.
+        @param clf Необученный классификатор.
+        @param xtr Признаки train.
+        @param ytr Метки train.
+        @param xva Признаки валидации.
+        @param yva Метки валидации.
+        @return (RankResult, точность по классам).
+        """
+        t0 = perf_counter()
+        clf.fit(xtr, ytr)
+        train_time = perf_counter() - t0
+        t0 = perf_counter()
+        pred = clf.predict(xva)
+        rec_time = perf_counter() - t0
+        acc, bacc, facc = ClassificationMetrics.all(pred, yva)
+        row = RankResult(name, 1, train_time, rec_time, acc, bacc, facc)
+        return row, ClassificationMetrics.per_class_accuracy(pred, yva, clf.classes)
+
+    def run(self, xtr_raw, ytr, xva_raw, yva) -> PrototypeResult:
+        """!
+        @brief Выполняет исследование и печатает отчёт.
+        @param xtr_raw Сырые RSSI train.
+        @param ytr Метки train.
+        @param xva_raw Сырые RSSI валидации.
+        @param yva Метки валидации.
+        @return PrototypeResult.
+        """
+        xtr, xva = self.norm.full(xtr_raw), self.norm.full(xva_raw)
+        dot_clf = PrototypeClassifier(normalize=False)
+        cos_clf = PrototypeClassifier(normalize=True)
+        dot, dot_pc = self._evaluate("эталон·x", dot_clf, xtr, ytr, xva, yva)
+        cos, cos_pc = self._evaluate("cos(эталон,x)", cos_clf, xtr, ytr, xva, yva)
+        classes = dot_clf.classes
+        val_counts = np.array([int((yva == c).sum()) for c in classes])
+        norms = np.linalg.norm(dot_clf.prototypes, axis=1)
+
+        self.log("\n== Эталоны классов: скалярное произведение ==")
+        self.log("  эталон класса = сумма нормированных векторов класса / их количество")
+        self.log(f"  время построения 13 эталонов: {dot.train_time:.4f} c, "
+                 f"распознавания: {dot.recognition_time:.4f} c")
+        self.log(f"  скалярное произведение: acc={dot.accuracy * 100:6.2f}%  "
+                 f"building={dot.building * 100:6.2f}%  floor={dot.floor * 100:6.2f}%")
+        self.log(f"  косинус (эталон длины 1): acc={cos.accuracy * 100:6.2f}%  "
+                 f"building={cos.building * 100:6.2f}%  floor={cos.floor * 100:6.2f}%")
+        self.log("  class  N train  N val  ||эталон||  acc(скаляр)  acc(косинус)")
+        for k, c in enumerate(classes):
+            fmt = lambda v: "     —" if np.isnan(v) else f"{v * 100:6.2f}%"
+            self.log(f"  {int(c):5d}  {int(dot_clf.counts[k]):7d}  {int(val_counts[k]):5d}  "
+                     f"{norms[k]:10.4f}  {fmt(dot_pc[k]):>11s}  {fmt(cos_pc[k]):>12s}")
+        return PrototypeResult(classes, dot_clf.prototypes, dot_clf.counts, val_counts,
+                               dot, cos, dot_pc, cos_pc)
+
+
+@dataclass
 class ExperimentReport:
     """!
     @brief Всё, что даёт эксперимент: таблицы, статистики, проверки.
@@ -688,6 +793,8 @@ class ExperimentReport:
     group_checks: List[GroupCheckResult] = field(default_factory=list)
     ## @brief Результаты по Фишеру (None, если отключено).
     fisher: Optional[FisherResult] = None
+    ## @brief Результаты по эталонам (None, если отключено).
+    prototypes: Optional[PrototypeResult] = None
     ## @brief Полное время, с.
     total_time: float = 0.0
     ## @brief Весь текст отчёта.
@@ -696,7 +803,7 @@ class ExperimentReport:
 
 class ExperimentRunner:
     """!
-    @brief Весь эксперимент: full vs compact по рангам, USERID, Фишер.
+    @brief Весь эксперимент: full vs compact по рангам, USERID, эталоны, Фишер.
 
     @details Порядок шагов и текст вывода повторяют исходный скрипт, затем
     добавляется раздел по Фишеру. Каждая строка отчёта передаётся в log
@@ -813,6 +920,13 @@ class ExperimentRunner:
                 lambda: CompactRepresentation(self.norm),
                 "Group check USERID, compact, только SVD",
                 xtr_raw, ytr, users, best_compact.rank))
+
+        # ---------------- эталоны ----------------
+        if cfg.prototypes:
+            pr = PrototypeStudy(self.norm, self.log).run(xtr_raw, ytr, xva_raw, yva)
+            rep.prototypes = pr
+            self.log(f"  Δ accuracy (скалярное - лучший full SVD): "
+                     f"{(pr.dot.accuracy - best_full.accuracy) * 100:+.2f} п.п.")
 
         # ---------------- Фишер ----------------
         if cfg.fisher and cfg.fisher_sizes:

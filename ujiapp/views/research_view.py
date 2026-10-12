@@ -17,7 +17,7 @@ class ResearchView(View):
 
     @details
     - верхняя панель: ранги, размеры K по Фишеру, флажки «проверка по
-      USERID» и «критерий Фишера», кнопка «Запустить», справа — сохранение
+      USERID», «критерий Фишера» и «эталоны», кнопка «Запустить», справа — сохранение
       отчёта и PNG всех графиков;
     - вторая панель: путь к валидационной выборке и кнопка выбора файла;
     - слева — текстовый отчёт моноширинным шрифтом (как вывод скрипта в
@@ -52,6 +52,9 @@ class ResearchView(View):
         ## @brief Флажок исследования по Фишеру.
         self.fisher_on = tk.BooleanVar(value=True)
         self.add_checkbutton(bar, "критерий Фишера", self.fisher_on, padx=(0, 10))
+        ## @brief Флажок исследования эталонов.
+        self.proto_on = tk.BooleanVar(value=True)
+        self.add_checkbutton(bar, "эталоны", self.proto_on, padx=(0, 10))
         ## @brief Кнопка запуска.
         self.btn_run = self.add_button(bar, "Запустить", None, padx=4)
         ## @brief Сохранение PNG.
@@ -80,7 +83,7 @@ class ResearchView(View):
 
         left = ttk.Frame(paned)
         ## @brief Текстовый отчёт.
-        self.text = tk.Text(left, wrap="none", font="TkFixedFont", width=70,
+        self.text = tk.Text(left, wrap="none", font="TkFixedFont", width=60,
                             state="disabled")
         ys = ttk.Scrollbar(left, orient="vertical", command=self.text.yview)
         xs = ttk.Scrollbar(left, orient="horizontal", command=self.text.xview)

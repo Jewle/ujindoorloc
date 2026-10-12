@@ -18,6 +18,8 @@
   базисов классов;
 - FisherCriterion — критерий Фишера: оценка каждого признака и отношение
   следов межклассового и внутриклассового разброса;
+- PrototypeClassifier — эталон класса (среднее его векторов) и
+  распознавание по скалярному произведению с эталонами;
 - ClassificationMetrics — точность по классу, зданию и этажу;
 - GroupSplitter — разбиение групп (пользователей) на фолды.
 """
@@ -468,6 +470,79 @@ class FisherCriterion:
         return float(between.sum() / max(within.sum(), cls.EPS))
 
 
+class PrototypeClassifier:
+    """!
+    @brief Классификатор по эталонам классов и скалярному произведению.
+
+    @details Эталон класса c — среднее арифметическое его векторов:
+
+        p_c = (x_1 + x_2 + ... + x_Nc) / Nc
+
+    Отпечаток x относится к классу с наибольшим скалярным произведением
+    <x, p_c> = sum_j x_j * p_cj. Если векторы нормированы по энергии
+    (||x|| = 1), то <x, p_c> = ||p_c|| * cos(x, p_c): учитывается и угол
+    между отпечатком и эталоном, и длина эталона. Длина эталона тем меньше,
+    чем сильнее разбросаны векторы класса, поэтому при normalize=True эталоны
+    дополнительно приводятся к единичной длине, и сравнение идёт чисто по
+    косинусу угла.
+    """
+
+    def __init__(self, normalize: bool = False):
+        """!
+        @brief Создаёт пустой классификатор.
+        @param normalize Приводить ли эталоны к единичной длине (косинус).
+        """
+        ## @brief Нормировать ли эталоны.
+        self.normalize = normalize
+        ## @brief Отсортированные метки классов.
+        self.classes = np.array([], dtype=int)
+        ## @brief Матрица эталонов (число классов x D), строка — эталон класса.
+        self.prototypes = np.zeros((0, 0))
+        ## @brief Число обучающих векторов каждого класса.
+        self.counts = np.array([], dtype=int)
+
+    @staticmethod
+    def class_mean(x: np.ndarray) -> np.ndarray:
+        """!
+        @brief Эталон: сумма векторов, делённая на их количество.
+        @param x Матрица векторов одного класса (Nc x D).
+        @return Вектор длины D; для пустой матрицы — нули.
+        """
+        if x.shape[0] == 0:
+            return np.zeros(x.shape[1])
+        return x.sum(axis=0) / x.shape[0]
+
+    def fit(self, x: np.ndarray, y: np.ndarray) -> "PrototypeClassifier":
+        """!
+        @brief Считает эталоны всех классов.
+        @param x Матрица признаков (N x D).
+        @param y Метки классов длины N.
+        @return self.
+        """
+        self.classes = np.unique(y).astype(int)
+        self.prototypes = np.vstack([self.class_mean(x[y == c]) for c in self.classes])
+        self.counts = np.array([int((y == c).sum()) for c in self.classes])
+        if self.normalize:
+            self.prototypes = RssiMath.normalize_energy(self.prototypes)
+        return self
+
+    def scores(self, x: np.ndarray) -> np.ndarray:
+        """!
+        @brief Скалярные произведения каждого отпечатка с каждым эталоном.
+        @param x Матрица отпечатков (N x D) в том же пространстве, что эталоны.
+        @return Матрица (N x число классов): элемент [i, k] = <x_i, p_k>.
+        """
+        return x @ self.prototypes.T
+
+    def predict(self, x: np.ndarray) -> np.ndarray:
+        """!
+        @brief Класс с максимальным скалярным произведением.
+        @param x Матрица отпечатков (N x D).
+        @return Вектор предсказанных меток длины N.
+        """
+        return self.classes[self.scores(x).argmax(axis=1)]
+
+
 class ClassificationMetrics:
     """!
     @brief Метрики качества для меток вида BUILDINGID * 10 + FLOOR.
@@ -513,6 +588,25 @@ class ClassificationMetrics:
         """
         return (cls.accuracy(pred, true), cls.building_accuracy(pred, true),
                 cls.floor_accuracy(pred, true))
+
+
+    @staticmethod
+    def per_class_accuracy(pred: np.ndarray, true: np.ndarray,
+                           classes: np.ndarray) -> np.ndarray:
+        """!
+        @brief Точность отдельно для каждого класса (доля его отпечатков,
+        распознанных верно).
+        @param pred Предсказанные метки.
+        @param true Истинные метки.
+        @param classes Метки классов, для которых считать.
+        @return Вектор длины len(classes); NaN, если отпечатков класса нет.
+        """
+        out = np.full(len(classes), np.nan)
+        for k, c in enumerate(classes):
+            m = true == c
+            if m.any():
+                out[k] = float((pred[m] == c).mean())
+        return out
 
 
 class GroupSplitter:

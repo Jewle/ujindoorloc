@@ -26,7 +26,8 @@ class ResearchPlotter:
 
     ## @brief Названия вкладок в порядке показа.
     TITLES = ["Точность", "Распознавание", "Обучение", "Mmax",
-              "Фишер: WAP", "Фишер: K x ранг", "Фишер: от K", "USERID"]
+              "Фишер: WAP", "Фишер: K x ранг", "Фишер: от K", "USERID",
+              "Эталоны", "Все эталоны"]
 
     def plots(self) -> Dict[str, Callable[[Figure, ExperimentReport], None]]:
         """!
@@ -35,7 +36,8 @@ class ResearchPlotter:
         """
         funcs = [self.accuracy_vs_rank, self.recognition_vs_rank, self.train_time,
                  self.mmax_by_class, self.fisher_scores, self.fisher_grid,
-                 self.fisher_vs_k, self.group_check]
+                 self.fisher_vs_k, self.group_check, self.prototype_accuracy,
+                 self.prototype_vectors]
         return dict(zip(self.TITLES, funcs))
 
     @staticmethod
@@ -310,4 +312,81 @@ class ResearchPlotter:
         ax.margins(y=0.1)
         ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.08), ncol=2,
                   frameon=False)
+        fig.tight_layout()
+
+    # ------------------- эталоны ------------------------------------------
+    def prototype_accuracy(self, fig: Figure, report: ExperimentReport) -> None:
+        """!
+        @brief Точность распознавания по эталонам для каждого класса.
+        @details Два столбика на класс: скалярное произведение с эталоном и
+        косинус (эталон единичной длины). Пунктиры — общая точность каждого
+        варианта, серая линия — лучший full-520 SVD для сравнения. Классы без
+        валидационных отпечатков пропущены.
+        @param fig Фигура.
+        @param report Отчёт.
+        """
+        fig.clear()
+        pr = report.prototypes
+        if pr is None:
+            self._empty(fig, "Исследование эталонов отключено")
+            return
+        ax = fig.add_subplot(111)
+        x = np.arange(len(pr.classes))
+        w = 0.4
+        dot = np.nan_to_num(pr.dot_per_class * 100)
+        cos = np.nan_to_num(pr.cosine_per_class * 100)
+        b1 = ax.bar(x - w / 2, dot, width=w * 0.92, color="C0",
+                    label=f"скалярное произведение, всего {pr.dot.accuracy * 100:.2f}%")
+        b2 = ax.bar(x + w / 2, cos, width=w * 0.92, color="C1",
+                    label=f"косинус, всего {pr.cosine.accuracy * 100:.2f}%")
+        ax.axhline(pr.dot.accuracy * 100, color="C0", linestyle="--", linewidth=1)
+        ax.axhline(pr.cosine.accuracy * 100, color="C1", linestyle="--", linewidth=1)
+        full, _ = self._split(report.rows)
+        if full:
+            bf = max(full, key=lambda r: r.accuracy)
+            ax.axhline(bf.accuracy * 100, color="0.4", linestyle=":", linewidth=1.2,
+                       label=f"SVD full-520, rank={bf.rank}: {bf.accuracy * 100:.2f}%")
+        for bars, vals in ((b1, pr.dot_per_class), (b2, pr.cosine_per_class)):
+            for b, v in zip(bars, vals):
+                if np.isfinite(v):
+                    ax.text(b.get_x() + b.get_width() / 2, b.get_height() + 0.5,
+                            f"{v * 100:.0f}", ha="center", va="bottom", fontsize=7)
+        ax.set_xticks(x)
+        ax.set_xticklabels([f"{int(c)}\n({n})" for c, n in zip(pr.classes, pr.val_counts)],
+                           fontsize=8)
+        ax.set_xlabel("Класс (BUILDINGID × 10 + FLOOR), в скобках — отпечатков в валидации")
+        ax.set_ylabel("Точность, %")
+        ax.set_ylim(0, 112)
+        ax.set_title("Распознавание по эталонам классов")
+        ax.grid(True, axis="y", alpha=0.3)
+        ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.16), ncol=2,
+                  frameon=False, fontsize=8)
+        fig.tight_layout()
+
+    def prototype_vectors(self, fig: Figure, report: ExperimentReport) -> None:
+        """!
+        @brief Все 13 эталонов одной картой: строка — класс, столбец — WAP.
+        @details Цвет — значение эталона (средний нормированный RSSI);
+        серым показаны WAP, не видимые в классе (значение 0).
+        @param fig Фигура.
+        @param report Отчёт.
+        """
+        fig.clear()
+        pr = report.prototypes
+        if pr is None:
+            self._empty(fig, "Исследование эталонов отключено")
+            return
+        ax = fig.add_subplot(111)
+        cmap = matplotlib.colormaps["viridis"].copy()
+        cmap.set_bad("#e6e6e6")
+        data = np.ma.masked_less_equal(pr.prototypes, 0.0)
+        im = ax.imshow(data, aspect="auto", interpolation="nearest", cmap=cmap,
+                       extent=(0.5, pr.prototypes.shape[1] + 0.5, len(pr.classes) - 0.5, -0.5))
+        cb = fig.colorbar(im, ax=ax)
+        cb.set_label("нормированный RSSI (серый — WAP не виден)")
+        ax.set_yticks(np.arange(len(pr.classes)))
+        ax.set_yticklabels([str(int(c)) for c in pr.classes])
+        ax.set_xlabel("WAP (1..520)")
+        ax.set_ylabel("Класс")
+        ax.set_title("Эталоны всех классов (средние нормированные векторы)")
         fig.tight_layout()

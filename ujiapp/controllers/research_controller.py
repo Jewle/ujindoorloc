@@ -32,7 +32,8 @@ class ResearchController(Controller):
     ## @brief Имена PNG-файлов для вкладок (в порядке ResearchPlotter.TITLES).
     FILE_NAMES = ["01_accuracy_vs_rank", "02_recognition_time", "03_train_time",
                   "04_mmax_by_class", "05_fisher_scores", "06_fisher_grid",
-                  "07_fisher_vs_k", "08_userid_folds"]
+                  "07_fisher_vs_k", "08_userid_folds",
+                  "09_prototype_accuracy", "10_prototypes"]
 
     def __init__(self, model: ResearchModel, view: ResearchView):
         """!
@@ -75,6 +76,7 @@ class ResearchController(Controller):
                             model.val_path)
         view.group_var.set(cfg.group_check)
         view.fisher_on.set(cfg.fisher)
+        view.proto_on.set(cfg.prototypes)
         return cls(model, view)
 
     # ---------------------------- команды --------------------------------
@@ -94,6 +96,7 @@ class ResearchController(Controller):
         self.model.cfg = ExperimentConfig(ranks=ranks, fisher_sizes=sizes,
                                           group_check=self.view.group_var.get(),
                                           fisher=self.view.fisher_on.get(),
+                                          prototypes=self.view.proto_on.get(),
                                           name_width=self.GUI_NAME_WIDTH)
         self.model.start()
         self._start_polling()

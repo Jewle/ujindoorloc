@@ -15,6 +15,7 @@ from ..points import FloorPointsPlotter, PointsScene
 from ..views.main_view import MainView
 from .detail_controller import DetailController
 from .heatmap_controller import HeatmapController
+from .prototype_controller import PrototypeController
 from .research_controller import ResearchController
 
 
@@ -26,8 +27,9 @@ class MainController(Controller):
     floor_point_viewer.py: смена здания обновляет этажи и помещения, смена
     этажа — помещения, любой выбор перерисовывает карту; клик по точке
     открывает окно вектора RSSI; «Heatmap класса» открывает (или поднимает)
-    окно тепловой карты, которое следует за выбором класса. Новая кнопка
-    «Исследование…» открывает окно SVD/Фишера.
+    окно тепловой карты, которое следует за выбором класса. Кнопка «Эталон
+    класса» открывает график среднего вектора класса, «Исследование…» —
+    окно SVD/Фишера/эталонов.
     """
 
     def __init__(self, model: ViewerModel, view: MainView):
@@ -41,6 +43,8 @@ class MainController(Controller):
         self.plotter = FloorPointsPlotter(model.ds)
         ## @brief Контроллер окна heatmap (если открыто).
         self.heatmap: Optional[HeatmapController] = None
+        ## @brief Контроллер окна эталона (если открыто).
+        self.prototype: Optional[PrototypeController] = None
         ## @brief Контроллер окна исследования (если открыто).
         self.research: Optional[ResearchController] = None
         ## @brief Модель исследования (живёт дольше окна, хранит отчёт).
@@ -49,7 +53,8 @@ class MainController(Controller):
         view.bind_building(self._on_building_change)
         view.bind_floor(self._on_floor_change)
         view.bind_space(lambda e: self.redraw())
-        view.bind_buttons(self.redraw, self.open_heatmap, self.open_research)
+        view.bind_buttons(self.redraw, self.open_heatmap, self.open_prototype,
+                          self.open_research)
         view.panel.connect("pick_event", self._on_pick)
 
         self._refresh_floor_list()
@@ -161,6 +166,17 @@ class MainController(Controller):
             self.heatmap.refresh()
             return
         self.heatmap = HeatmapController.open(self)
+
+    def open_prototype(self) -> None:
+        """!
+        @brief Открывает окно эталона класса или поднимает уже открытое.
+        """
+        self.sync_selection()
+        if self.prototype is not None and self.prototype.view.exists():
+            self.prototype.view.lift()
+            self.prototype.refresh()
+            return
+        self.prototype = PrototypeController.open(self)
 
     def open_research(self) -> None:
         """!

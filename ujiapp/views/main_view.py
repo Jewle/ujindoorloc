@@ -16,7 +16,7 @@ class MainView(View):
     @brief Виджеты главного окна «UJIndoorLoc — просмотр точек по помещениям».
 
     @details Панель сверху: Здание, Этаж, Помещение, Точек, «Обновить»,
-    «Heatmap класса», «Исследование…», справа — строка информации. Под ней —
+    «Heatmap класса», «Эталон класса», «Исследование…», справа — строка информации. Под ней —
     полотно matplotlib с панелью навигации. Команды назначает контроллер
     через bind_*().
     """
@@ -58,6 +58,8 @@ class MainView(View):
         self.btn_refresh = self.add_button(bar, "Обновить", None, padx=4)
         ## @brief Кнопка «Heatmap класса».
         self.btn_heatmap = self.add_button(bar, "Heatmap класса", None, padx=4)
+        ## @brief Кнопка «Эталон класса».
+        self.btn_prototype = self.add_button(bar, "Эталон класса", None, padx=4)
         ## @brief Кнопка окна исследования.
         self.btn_research = self.add_button(bar, "Исследование…", None, padx=4)
 
@@ -90,15 +92,18 @@ class MainView(View):
         """
         self.space_box.bind("<<ComboboxSelected>>", cb)
 
-    def bind_buttons(self, refresh: Callable, heatmap: Callable, research: Callable) -> None:
+    def bind_buttons(self, refresh: Callable, heatmap: Callable, prototype: Callable,
+                     research: Callable) -> None:
         """!
         @brief Команды кнопок панели.
         @param refresh «Обновить».
         @param heatmap «Heatmap класса».
+        @param prototype «Эталон класса».
         @param research «Исследование…».
         """
         self.btn_refresh.configure(command=refresh)
         self.btn_heatmap.configure(command=heatmap)
+        self.btn_prototype.configure(command=prototype)
         self.btn_research.configure(command=research)
 
     # --------------------------- значения ---------------------------------
