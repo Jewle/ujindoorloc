@@ -7,7 +7,38 @@ __pycache__/
 *.py[cod]
 *$py.class
 
-*DS_Store
+# ==========================================
+# General macOS Files & Folder Configurations
+# ==========================================
+.DS_Store
+.localized
+
+# Folder icons (the trailing carriage returns are intentional for 'Icon')
+Icon  
+
+# Thumbnails and resource forks
+._*
+
+# Files that may appear in the root of a volume / external drives
+.DocumentRevisions-V100
+.fseventsd
+.Spotlight-V100
+.TemporaryItems
+.Trashes
+.VolumeIcon.icns
+.com.apple.timemachine.donotpresent
+.com.apple.timemachine.supported
+
+# Directories created by zip archives on macOS
+__MACOSX/
+
+# Remote AFP share directories
+.AppleDB
+.AppleDesktop
+Network Trash Folder
+Temporary Items
+.apdisk
+
 # C extensions
 *.so
 
@@ -58,7 +89,7 @@ coverage.xml
 
 # Sphinx documentation
 docs/_build/
-
+docs/
 # PyBuilder
 target/
 

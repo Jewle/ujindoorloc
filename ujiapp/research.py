@@ -1,42 +1,52 @@
 # -*- coding: utf-8 -*-
 """!
 @file research.py
-@brief Библиотека исследования редукции данных: SVD-подпространства разного
-размера, compact-представление, отбор WAP по критерию Фишера.
+@brief Библиотека исследования редукции данных: отбор точек доступа по
+критерию Фишера, SVD-подпространства классов разного размера, эталоны классов.
 
-@details Логика перенесена из svd_ujiindoorloc_full_vs_compact_2.py без
-изменения результатов (те же ранги, те же формулы, тот же порядок вызовов
-генератора случайных чисел), и дополнена исследованием по Фишеру.
+@details Основная часть перенесена из uji_svd_ap_selection.py без изменения
+результатов (та же сетка M x r, те же формулы, тот же отбор столбцов, медиана
+времени по нескольким повторам). Проверка обобщения по USERID (фолды) по
+просьбе убрана. Схема:
+  1. сырые RSSI приводятся к [0, 1] (100 -> -105 дБм);
+  2. по train для каждого WAP считается критерий Фишера, отбираются M
+     столбцов с наибольшим значением — набор общий для всех измерений;
+  3. в R^M для каждого класса строится SVD, первые r правых сингулярных
+     векторов образуют базис класса;
+  4. распознавание: те же столбцы -> нормирование по энергии -> класс с
+     максимальной энергией проекции.
+При M = 520 отбор — просто перестановка столбцов, поэтому строка M = 520 —
+эталон «полная матрица».
 
 Основные классы:
-- ExperimentConfig — параметры эксперимента;
-- Representation и наследники FullRepresentation, CompactRepresentation,
-  FisherRepresentation — способы превратить сырые RSSI в признаки и обучить
-  на них SVD-классификатор;
-- RankStudy — прогон одного представления по всем рангам;
-- UserGroupCheck — проверка обобщения по USERID;
-- FisherStudy — сетка «K лучших WAP по Фишеру x ранг»;
-- PrototypeStudy — эталоны классов (средние векторы) и распознавание по
-  скалярному произведению отпечатка с эталоном;
-- ReportFormatter — текст отчёта в том же формате, что печатал скрипт;
-- ExperimentRunner — весь эксперимент целиком, результат — ExperimentReport.
+- ExperimentConfig — параметры;
+- GridResult — одна клетка сетки (M, r);
+- ApSelectionModel — модель при фиксированном наборе столбцов: обучение
+  базисов и онлайн-распознавание;
+- ApSelectionStudy — вся сетка M x r, лучшие ранги, допуски, диагностика;
+- PrototypeStudy — эталоны классов и распознавание по скалярному произведению;
+- ExperimentRunner — эксперимент целиком, результат — ExperimentReport.
 
-Все формулы (SVD, проекции, оценки Фишера, метрики) — в math_core.
+Все формулы (SVD, проекции, критерий Фишера, метрики, число умножений) — в
+math_core.
 """
 
 from dataclasses import dataclass, field
 from time import perf_counter
-from typing import Callable, Dict, List, Optional, Sequence
+from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
 from . import config
 from .data import RssiNormalizer, UjiDataset
-from .math_core import (ClassificationMetrics, FisherCriterion, GroupSplitter,
-                        PrototypeClassifier, RssiMath, SubspaceClassifier)
+from .math_core import (ClassificationMetrics, FisherCriterion,
+                        PrototypeClassifier, SubspaceClassifier)
 
 ## @brief Тип функции вывода строки отчёта.
 LogFn = Callable[[str], None]
+
+## @brief Линия-разделитель отчёта (как в исходном скрипте).
+RULE = "=" * 78
 
 
 @dataclass
@@ -44,35 +54,391 @@ class ExperimentConfig:
     """!
     @brief Параметры исследования.
     """
-    ## @brief Ранги SVD (размеры подпространств).
+    ## @brief Размерности M сокращённого пространства (520 — полная матрица).
+    m_grid: List[int] = field(default_factory=lambda: list(config.M_GRID))
+    ## @brief Ранги r (число базисных векторов класса), всегда r < M.
     ranks: List[int] = field(default_factory=lambda: list(config.RANKS))
-    ## @brief Размеры K подмножеств WAP по критерию Фишера.
-    fisher_sizes: List[int] = field(default_factory=lambda: list(config.FISHER_SIZES))
-    ## @brief Выполнять ли проверку обобщения по USERID.
-    group_check: bool = True
-    ## @brief Выполнять ли исследование по Фишеру.
-    fisher: bool = True
+    ## @brief Повторов замера времени распознавания (берётся медиана).
+    timing_repeats: int = config.TIMING_REPEATS
     ## @brief Выполнять ли исследование эталонов (скалярное произведение).
     prototypes: bool = True
-    ## @brief Зерно генератора для фолдов USERID.
-    seed: int = config.RESEARCH_SEED
-    ## @brief Число фолдов USERID.
-    folds: int = config.GROUP_FOLDS
-    ## @brief Ширина поля «rank=…» в строках точности (68 — как в исходном
-    ## скрипте; окно исследования ставит меньше, чтобы строка помещалась).
-    name_width: int = 68
 
 
 @dataclass
-class RankResult:
+class GridResult:
     """!
-    @brief Результат одного представления при одном ранге (строка сводной таблицы).
+    @brief Результат одной клетки сетки: размерность M и ранг r.
     """
-    ## @brief Имя представления: "full-520", "compact", "fisher-K".
-    representation: str
-    ## @brief Ранг подпространства.
-    rank: int
-    ## @brief Время обучения всех SVD, с.
+    ## @brief Число отобранных WAP.
+    m: int
+    ## @brief Ранг базиса класса.
+    r: int
+    ## @brief Время офлайн-обучения (сокращение + нормирование + 13 SVD), с.
+    train_time: float
+    ## @brief Медиана времени распознавания всей валидации, с.
+    rec_time: float
+    ## @brief Доля верных классов.
+    acc: float
+    ## @brief Доля верных зданий.
+    building: float
+    ## @brief Доля верных этажей.
+    floor: float
+    ## @brief Теоретическое число умножений на один отпечаток.
+    mac: int
+    ## @brief Сколько разных классов встретилось в ответах.
+    n_pred_classes: int
+
+
+def median_time(func: Callable[[], object], repeats: int) -> Tuple[object, float]:
+    """!
+    @brief Медиана времени выполнения функции по нескольким повторам.
+    @param func Функция без аргументов.
+    @param repeats Число повторов (не меньше 1).
+    @return (результат последнего вызова, медиана времени в секундах).
+    """
+    times, result = [], None
+    for _ in range(max(1, repeats)):
+        t0 = perf_counter()
+        result = func()
+        times.append(perf_counter() - t0)
+    return result, float(np.median(times))
+
+
+class ApSelectionModel:
+    """!
+    @brief SVD-классификатор на фиксированном наборе отобранных WAP.
+
+    @details Офлайн: train сокращается до выбранных столбцов, строки
+    нормируются по энергии, для каждого класса строится SVD-базис.
+    Онлайн (recognize): выборка тех же столбцов, нормирование, проекция,
+    решение — именно это и замеряется по времени.
+    """
+
+    def __init__(self, columns: np.ndarray, normalizer: RssiNormalizer):
+        """!
+        @brief Создаёт модель.
+        @param columns Индексы отобранных WAP (по возрастанию).
+        @param normalizer Нормализатор RSSI.
+        """
+        ## @brief Индексы отобранных WAP.
+        self.columns = columns
+        ## @brief Нормализатор.
+        self.norm = normalizer
+        ## @brief SVD-классификатор.
+        self.classifier = SubspaceClassifier()
+
+    def fit(self, x_scaled: np.ndarray, y: np.ndarray, rmax: int) -> float:
+        """!
+        @brief Офлайн-обучение базисов классов.
+        @param x_scaled Train, приведённый к [0, 1] (N x 520).
+        @param y Метки классов.
+        @param rmax Максимальный ранг.
+        @return Время обучения, с.
+        """
+        t0 = perf_counter()
+        x_train = self.norm.normalize_rows(x_scaled[:, self.columns])
+        self.classifier.fit_labeled(x_train, y, rmax)
+        return perf_counter() - t0
+
+    def usable_ranks(self, ranks: Sequence[int]) -> List[int]:
+        """!
+        @brief Допустимые ранги: строго меньше M и не больше размера базисов.
+        @param ranks Запрошенные ранги.
+        @return Отфильтрованный список.
+        """
+        limit = min(len(self.columns) - 1, self.classifier.min_rank())
+        return [r for r in ranks if r <= limit]
+
+    def recognize(self, x_scaled: np.ndarray, r: int) -> np.ndarray:
+        """!
+        @brief Полный онлайн-путь распознавания.
+        @param x_scaled Отпечатки, приведённые к [0, 1] (N x 520).
+        @param r Ранг.
+        @return Предсказанные метки.
+        """
+        z = self.norm.normalize_rows(x_scaled[:, self.columns])
+        return self.classifier.predict_shared(z, r)
+
+
+@dataclass
+class ToleranceResult:
+    """!
+    @brief Минимальная размерность M при допуске на потерю точности.
+    """
+    ## @brief Допуск, доля (0.01 = 1 п.п.).
+    tolerance: float
+    ## @brief Лучшая строка при найденном M или None.
+    row: Optional[GridResult]
+    ## @brief Во сколько раз меньше умножений, чем у полной матрицы.
+    speedup: float = 0.0
+    ## @brief Память базисов относительно полной матрицы, доля.
+    memory: float = 0.0
+
+
+@dataclass
+class DegeneracyResult:
+    """!
+    @brief Диагностика вырождения на лучшей сокращённой конфигурации.
+    """
+    ## @brief Размерность и ранг.
+    m: int
+    r: int
+    ## @brief Классы и сколько раз каждый предсказан.
+    pred_classes: np.ndarray
+    pred_counts: np.ndarray
+    ## @brief Классы и сколько раз каждый встречается в валидации.
+    true_classes: np.ndarray
+    true_counts: np.ndarray
+    ## @brief Точность ответа «всегда самый частый класс».
+    majority: float
+    ## @brief Достигнутая точность.
+    accuracy: float
+    ## @brief Отпечатков, где не видна ни одна отобранная AP.
+    empty: int
+
+
+@dataclass
+class ApSelectionResult:
+    """!
+    @brief Результаты исследования отбора точек доступа.
+    """
+    ## @brief Оценки Фишера всех WAP (в порядке номеров).
+    scores: np.ndarray
+    ## @brief Время расчёта критерия Фишера, с.
+    fisher_time: float
+    ## @brief Число признаков (520).
+    n_features: int
+    ## @brief Исследованные M.
+    m_grid: List[int]
+    ## @brief Ранги (столбцы сетки).
+    ranks: List[int]
+    ## @brief Все клетки сетки.
+    rows: List[GridResult]
+    ## @brief Лучшая строка для каждого M.
+    best_by_m: Dict[int, GridResult]
+    ## @brief Отобранные столбцы для каждого M.
+    columns_by_m: Dict[int, np.ndarray]
+    ## @brief Допуски.
+    tolerances: List[ToleranceResult]
+    ## @brief Диагностика вырождения (None, если сокращённых M нет).
+    degeneracy: Optional[DegeneracyResult]
+
+    @property
+    def full(self) -> GridResult:
+        """!
+        @brief Лучшая строка полной матрицы (M = 520).
+        @return GridResult.
+        """
+        return self.best_by_m[self.n_features]
+
+    def grid(self, attr: str) -> np.ndarray:
+        """!
+        @brief Сетка значения по клеткам (len(m_grid) x len(ranks)).
+        @param attr Имя поля GridResult, например "acc" или "rec_time".
+        @return Матрица; NaN — ранг при этом M недопустим.
+        """
+        out = np.full((len(self.m_grid), len(self.ranks)), np.nan)
+        for row in self.rows:
+            if row.m in self.m_grid and row.r in self.ranks:
+                out[self.m_grid.index(row.m), self.ranks.index(row.r)] = getattr(row, attr)
+        return out
+
+
+class ApSelectionStudy:
+    """!
+    @brief Исследование «отбор M WAP по Фишеру x ранг SVD».
+
+    @details Повторяет main() из uji_svd_ap_selection.py без проверки по
+    USERID: сетка M x r, сводная таблица лучших рангов, минимальная M при
+    допусках 0.5 / 1 / 2 / 5 п.п. и диагностика вырождения.
+    """
+
+    ## @brief Допуски на потерю точности, доли.
+    TOLERANCES = (0.005, 0.01, 0.02, 0.05)
+
+    def __init__(self, normalizer: RssiNormalizer, log: LogFn):
+        """!
+        @brief Создаёт исследование.
+        @param normalizer Нормализатор RSSI.
+        @param log Вывод строк отчёта.
+        """
+        self.norm = normalizer
+        self.log = log
+
+    def run(self, xtr_scaled, ytr, xva_scaled, yva, cfg: ExperimentConfig) -> ApSelectionResult:
+        """!
+        @brief Выполняет всё исследование.
+        @param xtr_scaled Train в [0, 1].
+        @param ytr Метки train.
+        @param xva_scaled Валидация в [0, 1].
+        @param yva Метки валидации.
+        @param cfg Параметры.
+        @return ApSelectionResult.
+        @exception RuntimeError Если не получено ни одного результата.
+        """
+        classes = np.unique(ytr)
+        n_features = xtr_scaled.shape[1]
+        ranks = sorted(set(cfg.ranks))
+
+        t0 = perf_counter()
+        scores = FisherCriterion.feature_scores(xtr_scaled, ytr)
+        fisher_time = perf_counter() - t0
+        self.log(f"\nКритерий Фишера посчитан за {fisher_time:.4f} с")
+        self.log(f"Столбцов с ненулевым критерием: {int(np.sum(scores > 0))} из {n_features}")
+
+        m_grid = [m for m in sorted(set(cfg.m_grid)) if m <= n_features]
+        if n_features not in m_grid:
+            m_grid.append(n_features)
+
+        rows: List[GridResult] = []
+        columns_by_m: Dict[int, np.ndarray] = {}
+        models: Dict[int, ApSelectionModel] = {}
+        self.log("\n" + RULE)
+        self.log("Обучение и распознавание")
+        self.log(RULE)
+        for m in m_grid:
+            model = ApSelectionModel(FisherCriterion.select_columns(scores, m), self.norm)
+            columns_by_m[m] = model.columns
+            train_time = model.fit(xtr_scaled, ytr, max(ranks))
+            usable = model.usable_ranks(ranks)
+            if not usable:
+                self.log(f"\nM = {m}: допустимых рангов нет, пропуск.")
+                continue
+            models[m] = model
+            tag = "полная матрица" if m == n_features else "сокращённая матрица"
+            self.log(f"\nM = {m:3d} ({tag}), обучение {len(classes)} SVD: {train_time:.4f} с")
+            for r in usable:
+                pred, rec_time = median_time(lambda: model.recognize(xva_scaled, r),
+                                             cfg.timing_repeats)
+                acc, bacc, facc = ClassificationMetrics.all(pred, yva)
+                n_pred = int(len(np.unique(pred)))
+                rows.append(GridResult(m, r, train_time, rec_time, acc, bacc, facc,
+                                       ClassificationMetrics.online_mac(m, r, len(classes)),
+                                       n_pred))
+                self.log(f"    r = {r:2d}:  точность {acc * 100:6.2f}%   "
+                         f"здание {bacc * 100:6.2f}%   этаж {facc * 100:6.2f}%   "
+                         f"распознавание {rec_time * 1000:8.2f} мс   "
+                         f"классов в ответе {n_pred:2d}")
+        if not rows:
+            raise RuntimeError("Не получено ни одного результата.")
+
+        best_by_m = {}
+        for m in sorted({row.m for row in rows}):
+            best_by_m[m] = max((row for row in rows if row.m == m), key=lambda row: row.acc)
+        full = best_by_m[n_features]
+        self._summary(best_by_m, full)
+        tolerances = self._tolerances(best_by_m, full, len(classes), n_features)
+        degeneracy = self._degeneracy(best_by_m, models, n_features, xva_scaled, yva)
+        return ApSelectionResult(scores, fisher_time, n_features,
+                                 [m for m in m_grid if m in best_by_m], ranks, rows,
+                                 best_by_m, columns_by_m, tolerances, degeneracy)
+
+    def _summary(self, best_by_m: Dict[int, GridResult], full: GridResult) -> None:
+        """!
+        @brief Сводная таблица: лучший ранг для каждого M.
+        @param best_by_m Лучшие строки.
+        @param full Лучшая строка полной матрицы.
+        """
+        self.log("\n" + RULE)
+        self.log("СВОДНАЯ ТАБЛИЦА: лучший результат для каждой размерности")
+        self.log(RULE)
+        self.log(f"{'M':>5s} {'r':>4s} {'точность':>10s} {'здание':>9s} {'этаж':>9s} "
+                 f"{'Δ к полной':>12s} {'обучение, с':>12s} {'распозн., мс':>13s} "
+                 f"{'умнож./отп.':>12s}")
+        self.log("-" * 78)
+        for m in sorted(best_by_m):
+            row = best_by_m[m]
+            delta = (row.acc - full.acc) * 100
+            self.log(f"{m:5d} {row.r:4d} "
+                     f"{row.acc * 100:9.2f}% "
+                     f"{row.building * 100:8.2f}% "
+                     f"{row.floor * 100:8.2f}% "
+                     f"{delta:+11.2f} "
+                     f"{row.train_time:12.4f} "
+                     f"{row.rec_time * 1000:13.2f} "
+                     f"{row.mac:12d}")
+
+    def _tolerances(self, best_by_m, full, n_classes, n_features) -> List[ToleranceResult]:
+        """!
+        @brief Наименьшая M, у которой лучшая точность не ниже полной минус допуск.
+        @details Для найденной M считаются выигрыш по числу умножений и объём
+        памяти базисов (13 * r * M) относительно полной матрицы.
+        @param best_by_m Лучшие строки.
+        @param full Лучшая строка полной матрицы.
+        @param n_classes Число классов.
+        @param n_features Число признаков.
+        @return Список ToleranceResult.
+        """
+        self.log("\n" + RULE)
+        self.log("Минимальная размерность при заданном допуске на потерю точности")
+        self.log(RULE)
+        out = []
+        for tol in self.TOLERANCES:
+            fitting = [m for m in sorted(best_by_m) if best_by_m[m].acc >= full.acc - tol]
+            if not fitting:
+                self.log(f"  допуск {tol * 100:4.1f} п.п.: не достигнут ни при одном M")
+                out.append(ToleranceResult(tol, None))
+                continue
+            row = best_by_m[fitting[0]]
+            speedup = full.mac / row.mac
+            memory = (n_classes * row.r * row.m) / (n_classes * full.r * n_features)
+            self.log(f"  допуск {tol * 100:4.1f} п.п.: M = {row.m:3d}, r = {row.r:2d}, "
+                     f"точность {row.acc * 100:6.2f}%, "
+                     f"умножений в {speedup:5.2f} раза меньше, "
+                     f"память базисов {memory * 100:5.1f}% от полной")
+            out.append(ToleranceResult(tol, row, speedup, memory))
+        return out
+
+    def _degeneracy(self, best_by_m, models, n_features, xva_scaled, yva) -> Optional[DegeneracyResult]:
+        """!
+        @brief Проверка, не свёлся ли лучший сокращённый вариант к тривиальному ответу.
+        @details Берётся сокращённая M с лучшей точностью (при равенстве —
+        меньшая), распределение предсказаний сравнивается с истинным,
+        считается точность ответа «всегда самый частый класс» и число
+        отпечатков, где не видна ни одна из отобранных AP.
+        @param best_by_m Лучшие строки.
+        @param models Обученные модели по M.
+        @param n_features Число признаков.
+        @param xva_scaled Валидация в [0, 1].
+        @param yva Метки валидации.
+        @return DegeneracyResult или None.
+        """
+        reduced = [m for m in sorted(best_by_m) if m != n_features]
+        if not reduced:
+            return None
+        probe_m = max(reduced, key=lambda m: (best_by_m[m].acc, -m))
+        probe = best_by_m[probe_m]
+        model = models[probe_m]
+        pred = model.recognize(xva_scaled, probe.r)
+        values, counts = np.unique(pred, return_counts=True)
+        tv, tc = np.unique(yva, return_counts=True)
+        majority = tc.max() / len(yva)
+        empty = int(np.sum(xva_scaled[:, model.columns].sum(axis=1) == 0))
+
+        self.log("\n" + RULE)
+        self.log(f"Диагностика вырождения: M = {probe_m}, r = {probe.r}")
+        self.log(RULE)
+        self.log("  распределение предсказаний: "
+                 + ", ".join(f"{int(v)}:{int(n)}" for v, n in zip(values, counts)))
+        self.log("  распределение истинных меток: "
+                 + ", ".join(f"{int(v)}:{int(n)}" for v, n in zip(tv, tc)))
+        self.log(f"  точность тривиального ответа большинством: {majority * 100:.2f}%")
+        self.log(f"  достигнутая точность:                      {probe.acc * 100:.2f}%")
+        self.log(f"  отпечатков без единой отобранной AP: {empty} из {len(yva)}")
+        if probe.acc <= majority + 1e-9:
+            self.log("  ВНИМАНИЕ: результат не превосходит тривиальный ответ.")
+        return DegeneracyResult(probe_m, probe.r, values, counts, tv, tc,
+                                float(majority), probe.acc, empty)
+
+
+@dataclass
+class PrototypeScore:
+    """!
+    @brief Итог одного варианта распознавания по эталонам.
+    """
+    ## @brief Имя варианта.
+    name: str
+    ## @brief Время построения эталонов, с.
     train_time: float
     ## @brief Время распознавания всей валидации, с.
     recognition_time: float
@@ -82,597 +448,6 @@ class RankResult:
     building: float
     ## @brief Доля верных этажей.
     floor: float
-
-    def __getitem__(self, key):
-        """!
-        @brief Доступ как к словарю (row["accuracy"]), как в исходном скрипте.
-        @param key Имя поля.
-        @return Значение поля.
-        """
-        return getattr(self, key)
-
-
-@dataclass
-class GroupCheckResult:
-    """!
-    @brief Результат проверки обобщения по USERID для одного представления.
-    """
-    ## @brief Имя представления.
-    representation: str
-    ## @brief Ранг, при котором проверяли.
-    rank: int
-    ## @brief Отложенные пользователи каждого фолда.
-    holdouts: List[List[int]]
-    ## @brief Точность на каждом фолде.
-    accuracies: List[float]
-
-    @property
-    def mean(self) -> float:
-        """!
-        @brief Средняя точность по фолдам.
-        @return Среднее accuracies.
-        """
-        return float(np.mean(self.accuracies))
-
-
-class Representation:
-    """!
-    @brief Базовый класс: способ получить признаки и обучить SVD-классификатор.
-
-    @details Жизненный цикл:
-      1. prepare_train(raw, y) — подготовка обучающих признаков (время
-         возвращается и печатается отдельно);
-      2. fit(rmax) — SVD по классам, возвращает время обучения;
-      3. prepare_queries(raw) — подготовка отпечатков, которую не нужно
-         включать во время распознавания (например, нормализация full);
-      4. predict(r) — распознавание подготовленных отпечатков с рангом r;
-      5. usable_ranks(ranks) — какие ранги имеет смысл перебирать.
-    """
-
-    ## @brief Короткое имя для таблиц.
-    name = "base"
-    ## @brief Подпись для графиков.
-    label = ""
-
-    def __init__(self, normalizer: RssiNormalizer):
-        """!
-        @brief Создаёт представление.
-        @param normalizer Нормализатор RSSI.
-        """
-        ## @brief Нормализатор RSSI.
-        self.norm = normalizer
-        ## @brief Обученный классификатор.
-        self.classifier = SubspaceClassifier()
-
-    def prepare_train(self, raw: np.ndarray, y: np.ndarray) -> float:
-        """!
-        @brief Подготовка обучающих признаков.
-        @param raw Сырые RSSI train (N x 520).
-        @param y Метки классов.
-        @return Время подготовки, с.
-        """
-        raise NotImplementedError
-
-    def fit(self, rmax: int) -> float:
-        """!
-        @brief Обучение SVD-базисов классов.
-        @param rmax Максимальный ранг.
-        @return Время обучения, с.
-        """
-        raise NotImplementedError
-
-    def prepare_queries(self, raw: np.ndarray) -> None:
-        """!
-        @brief Подготовка отпечатков для распознавания (вне замера времени).
-        @param raw Сырые RSSI (N x 520).
-        """
-        raise NotImplementedError
-
-    def predict(self, r: int) -> np.ndarray:
-        """!
-        @brief Распознавание подготовленных отпечатков.
-        @param r Ранг.
-        @return Предсказанные метки.
-        """
-        raise NotImplementedError
-
-    def usable_ranks(self, ranks: Sequence[int]) -> List[int]:
-        """!
-        @brief Ранги, не превышающие размер базисов всех классов.
-        @param ranks Запрошенные ранги.
-        @return Отфильтрованный список.
-        """
-        return [r for r in ranks if r <= self.classifier.min_rank()]
-
-
-class FullRepresentation(Representation):
-    """!
-    @brief Полный вектор: 520 WAP -> [0, 1] -> единичная энергия.
-    """
-
-    name = "full-520"
-    label = "Полные данные (520 признаков)"
-
-    def __init__(self, normalizer: RssiNormalizer):
-        """!
-        @brief Создаёт полное представление.
-        @param normalizer Нормализатор RSSI.
-        """
-        super().__init__(normalizer)
-        self.x_train = None
-        self.y_train = None
-        self.x_query = None
-
-    def prepare_train(self, raw, y):
-        """!
-        @brief Нормализует train (см. RssiNormalizer.full()).
-        @param raw Сырые RSSI train.
-        @param y Метки.
-        @return Время, с.
-        """
-        t0 = perf_counter()
-        self.x_train, self.y_train = self.norm.full(raw), y
-        return perf_counter() - t0
-
-    def fit(self, rmax):
-        """!
-        @brief SVD в общем 520-мерном пространстве для каждого класса.
-        @param rmax Максимальный ранг.
-        @return Время обучения, с.
-        """
-        t0 = perf_counter()
-        self.classifier.fit_labeled(self.x_train, self.y_train, rmax)
-        return perf_counter() - t0
-
-    def prepare_queries(self, raw):
-        """!
-        @brief Нормализует отпечатки так же, как train.
-        @param raw Сырые RSSI.
-        """
-        self.x_query = self.norm.full(raw)
-
-    def predict(self, r):
-        """!
-        @brief Распознавание в общем пространстве.
-        @param r Ранг.
-        @return Метки.
-        """
-        return self.classifier.predict_shared(self.x_query, r)
-
-    def usable_ranks(self, ranks):
-        """!
-        @brief Ранги для полного представления.
-        @details Как в исходном скрипте, ограничение берётся по базису
-        первого класса и по 520.
-        @param ranks Запрошенные ранги.
-        @return Отфильтрованный список.
-        """
-        first = self.classifier.classes[0]
-        max_rank = min(self.classifier.basis_rank(first), 520)
-        return [r for r in ranks if r <= max_rank]
-
-
-class CompactRepresentation(Representation):
-    """!
-    @brief Compact-вектор: только обнаруженные RSSI + нули до Mmax класса.
-
-    @details У каждого класса своя размерность Mmax, поэтому отпечаток при
-    распознавании отдельно упаковывается под Mmax каждого класса (с кэшем по
-    одинаковым Mmax). Упаковка входит во время распознавания — как в
-    исходном скрипте.
-    """
-
-    name = "compact"
-    label = "Обрезанные данные (Mmax)"
-
-    def __init__(self, normalizer: RssiNormalizer):
-        """!
-        @brief Создаёт compact-представление.
-        @param normalizer Нормализатор RSSI.
-        """
-        super().__init__(normalizer)
-        ## @brief Компактные train-матрицы по классам.
-        self.class_train: Dict[int, np.ndarray] = {}
-        ## @brief Mmax каждого класса.
-        self.mmax_by_class: Dict[int, int] = {}
-        ## @brief Числа обнаруженных AP по измерениям каждого класса.
-        self.counts_by_class: Dict[int, np.ndarray] = {}
-        self.raw_query = None
-
-    def prepare_train(self, raw, y):
-        """!
-        @brief Строит compact-матрицы и Mmax всех классов.
-        @param raw Сырые RSSI train.
-        @param y Метки.
-        @return Время построения, с.
-        @exception ValueError Если в классе нет ни одного обнаруженного AP.
-        """
-        t0 = perf_counter()
-        self.class_train, self.mmax_by_class, self.counts_by_class = {}, {}, {}
-        for c in np.unique(y):
-            xc, mmax, counts = self.norm.compact_class(raw[y == c])
-            if mmax == 0:
-                raise ValueError(f"Класс {c}: нет ни одного обнаруженного AP в train.")
-            self.class_train[int(c)] = xc
-            self.mmax_by_class[int(c)] = mmax
-            self.counts_by_class[int(c)] = counts
-        return perf_counter() - t0
-
-    def fit(self, rmax):
-        """!
-        @brief SVD каждой compact-матрицы класса.
-        @param rmax Максимальный ранг.
-        @return Время обучения, с.
-        """
-        t0 = perf_counter()
-        self.classifier.fit(self.class_train, rmax)
-        return perf_counter() - t0
-
-    def prepare_queries(self, raw):
-        """!
-        @brief Запоминает сырые отпечатки (упаковка будет внутри predict).
-        @param raw Сырые RSSI.
-        """
-        self.raw_query = raw
-
-    def predict(self, r):
-        """!
-        @brief Распознавание с упаковкой под Mmax каждого класса.
-        @param r Ранг.
-        @return Метки.
-        """
-        cache: Dict[int, np.ndarray] = {}
-
-        def features_for(c):
-            mmax = self.mmax_by_class[c]
-            if mmax not in cache:
-                cache[mmax] = self.norm.compact_samples(self.raw_query, mmax)
-            return cache[mmax]
-        return self.classifier.predict(features_for, r)
-
-
-class FisherRepresentation(Representation):
-    """!
-    @brief K лучших WAP по критерию Фишера -> [0, 1] -> единичная энергия.
-
-    @details Оценки Фишера считаются по train в шкале [0, 1] (до нормирования
-    энергии), затем остаются K столбцов с наибольшими оценками. Дальше всё как
-    в полном представлении, но в K-мерном пространстве.
-    """
-
-    name = "fisher"
-    label = "Отбор WAP по Фишеру"
-
-    def __init__(self, normalizer: RssiNormalizer, k: int,
-                 scores: Optional[np.ndarray] = None):
-        """!
-        @brief Создаёт представление.
-        @param normalizer Нормализатор RSSI.
-        @param k Сколько WAP оставить.
-        @param scores Готовые оценки Фишера (чтобы не считать для каждого K).
-        """
-        super().__init__(normalizer)
-        ## @brief Число отобранных WAP.
-        self.k = k
-        ## @brief Оценки Фишера всех 520 WAP.
-        self.scores = scores
-        ## @brief Индексы отобранных WAP.
-        self.selected = None
-        self.x_train = self.y_train = self.x_query = None
-        self.name = f"fisher-{k}"
-
-    def prepare_train(self, raw, y):
-        """!
-        @brief Оценки Фишера, отбор K WAP, нормализация train.
-        @param raw Сырые RSSI train.
-        @param y Метки.
-        @return Время, с.
-        """
-        t0 = perf_counter()
-        unit = self.norm.unit(raw)
-        if self.scores is None:
-            self.scores = FisherCriterion.feature_scores(unit, y)
-        self.selected = FisherCriterion.top_features(self.scores, self.k)
-        self.x_train = RssiMath.normalize_energy(unit[:, self.selected])
-        self.y_train = y
-        return perf_counter() - t0
-
-    def fit(self, rmax):
-        """!
-        @brief SVD каждого класса в пространстве отобранных WAP.
-        @param rmax Максимальный ранг.
-        @return Время обучения, с.
-        """
-        t0 = perf_counter()
-        self.classifier.fit_labeled(self.x_train, self.y_train, rmax)
-        return perf_counter() - t0
-
-    def prepare_queries(self, raw):
-        """!
-        @brief Те же K столбцов и та же нормализация для отпечатков.
-        @param raw Сырые RSSI.
-        """
-        self.x_query = RssiMath.normalize_energy(self.norm.unit(raw)[:, self.selected])
-
-    def predict(self, r):
-        """!
-        @brief Распознавание в пространстве отобранных WAP.
-        @param r Ранг.
-        @return Метки.
-        """
-        return self.classifier.predict_shared(self.x_query, r)
-
-    def separability(self) -> float:
-        """!
-        @brief Критерий Фишера tr(Sb)/tr(Sw) для обучающих признаков.
-        @return Значение J.
-        """
-        return FisherCriterion.trace_ratio(self.x_train, self.y_train)
-
-
-class ReportFormatter:
-    """!
-    @brief Строки текстового отчёта в формате исходного скрипта.
-    """
-
-    @staticmethod
-    def accuracy_line(name: str, acc: float, bacc: float, facc: float,
-                      width: int = 68) -> str:
-        """!
-        @brief Строка «rank=…  acc=…  building=…  floor=…».
-        @param name Префикс строки.
-        @param acc Точность по классу.
-        @param bacc Точность по зданию.
-        @param facc Точность по этажу.
-        @param width Ширина поля префикса (выравнивание пробелами).
-        @return Строка.
-        """
-        return (f"{name:{width}s} "
-                f"acc={acc * 100:6.2f}%  "
-                f"building={bacc * 100:6.2f}%  "
-                f"floor={facc * 100:6.2f}%")
-
-    @staticmethod
-    def compact_statistics(classes, counts_by_class, mmax_by_class) -> List[str]:
-        """!
-        @brief Таблица Mmax по классам.
-        @param classes Метки классов.
-        @param counts_by_class Счётчики обнаруженных AP по классам.
-        @param mmax_by_class Mmax по классам.
-        @return Список строк.
-        """
-        lines = ["\n== Mmax для каждого класса ==", "  class   Nc       min   mean   max=Mmax"]
-        for c in classes:
-            counts = counts_by_class[int(c)]
-            lines.append(f"  {int(c):5d}  {len(counts):5d}  "
-                         f"{counts.min():7d} {counts.mean():7.2f} {mmax_by_class[int(c)]:9d}")
-        lines.append(f"  общий диапазон Mmax: "
-                     f"{min(mmax_by_class.values())} .. {max(mmax_by_class.values())}")
-        return lines
-
-    @staticmethod
-    def rank_table(rows: Sequence[RankResult], title: str =
-                   "СВОДНАЯ ТАБЛИЦА: полный вектор vs compact-вектор") -> List[str]:
-        """!
-        @brief Сводная таблица по всем представлениям и рангам.
-        @param rows Результаты.
-        @param title Заголовок таблицы.
-        @return Список строк.
-        """
-        lines = ["\n" + "=" * 112, title, "=" * 112,
-                 f"{'Представление':13s} {'rank':>6s} {'train, c':>12s} "
-                 f"{'recognition, c':>16s} {'accuracy':>11s} {'building':>11s} {'floor':>11s}",
-                 "-" * 112]
-        for row in rows:
-            lines.append(f"{row.representation:13s} "
-                         f"{row.rank:6d} "
-                         f"{row.train_time:12.4f} "
-                         f"{row.recognition_time:16.4f} "
-                         f"{row.accuracy * 100:10.2f}% "
-                         f"{row.building * 100:10.2f}% "
-                         f"{row.floor * 100:10.2f}%")
-        return lines
-
-    @staticmethod
-    def best_line(tag: str, row: RankResult) -> str:
-        """!
-        @brief Строка «лучший результат» для представления.
-        @param tag Метка, например "FULL:   ".
-        @param row Лучшая строка.
-        @return Строка.
-        """
-        return (f"  {tag} rank={row.rank}, "
-                f"acc={row.accuracy * 100:.2f}%, "
-                f"train={row.train_time:.4f} c, "
-                f"recognition={row.recognition_time:.4f} c")
-
-
-def best_row(rows: Sequence[RankResult], representation: str) -> RankResult:
-    """!
-    @brief Строка с максимальной точностью для представления.
-    @param rows Все результаты.
-    @param representation Имя представления.
-    @return Лучшая строка (при равенстве — первая по рангу).
-    """
-    candidates = [r for r in rows if r.representation == representation]
-    return max(candidates, key=lambda r: r.accuracy)
-
-
-class RankStudy:
-    """!
-    @brief Прогон одного представления по списку рангов на валидации.
-    """
-
-    def __init__(self, log: LogFn, name_width: int = 68):
-        """!
-        @brief Создаёт исследование.
-        @param log Функция вывода строки отчёта.
-        @param name_width Ширина поля «rank=…» в строках отчёта.
-        """
-        ## @brief Вывод отчёта.
-        self.log = log
-        ## @brief Ширина поля «rank=…».
-        self.name_width = name_width
-
-    def run(self, rep: Representation, train_time: float, ranks: Sequence[int],
-            y_true: np.ndarray, quiet: bool = False) -> List[RankResult]:
-        """!
-        @brief Распознаёт валидацию для каждого ранга и считает метрики.
-        @details Время распознавания замеряется только вокруг rep.predict().
-        @param rep Обученное представление с подготовленными отпечатками.
-        @param train_time Время обучения (кладётся в каждую строку).
-        @param ranks Ранги (уже отфильтрованные usable_ranks()).
-        @param y_true Истинные метки валидации.
-        @param quiet Не печатать построчно.
-        @return Список RankResult.
-        """
-        rows = []
-        for r in ranks:
-            t0 = perf_counter()
-            pred = rep.predict(r)
-            recognition_time = perf_counter() - t0
-            acc, bacc, facc = ClassificationMetrics.all(pred, y_true)
-            if not quiet:
-                self.log(ReportFormatter.accuracy_line(f"  rank={r:2d}", acc, bacc, facc,
-                                                      self.name_width))
-            rows.append(RankResult(rep.name, r, train_time, recognition_time,
-                                   acc, bacc, facc))
-        return rows
-
-
-class UserGroupCheck:
-    """!
-    @brief Проверка обобщения на новых пользователях (GroupKFold по USERID).
-
-    @details Пользователи train случайно делятся на фолды; для каждого фолда
-    модель учится на остальных пользователях и проверяется на отложенных.
-    """
-
-    def __init__(self, normalizer: RssiNormalizer, rng: np.random.Generator,
-                 n_folds: int, log: LogFn):
-        """!
-        @brief Создаёт проверку.
-        @param normalizer Нормализатор RSSI.
-        @param rng Генератор (общий для всех проверок — как в исходном скрипте).
-        @param n_folds Число фолдов.
-        @param log Вывод отчёта.
-        """
-        self.norm = normalizer
-        self.rng = rng
-        self.n_folds = n_folds
-        self.log = log
-
-    def run(self, factory: Callable[[], Representation], title: str,
-            raw: np.ndarray, y: np.ndarray, users: np.ndarray, rank: int) -> GroupCheckResult:
-        """!
-        @brief Выполняет проверку для одного представления.
-        @param factory Функция, создающая новое необученное представление.
-        @param title Заголовок раздела отчёта.
-        @param raw Сырые RSSI train.
-        @param y Метки train.
-        @param users USERID train.
-        @param rank Ранг SVD.
-        @return GroupCheckResult.
-        """
-        folds = GroupSplitter.folds(users, self.n_folds, self.rng)
-        self.log(f"\n== {title} ==")
-        accs, holds = [], []
-        rep = None
-        for i, hold in enumerate(folds):
-            m = GroupSplitter.holdout_mask(users, hold)
-            rep = factory()
-            rep.prepare_train(raw[~m], y[~m])
-            rep.fit(rank)
-            rep.prepare_queries(raw[m])
-            acc = ClassificationMetrics.accuracy(rep.predict(rank), y[m])
-            accs.append(acc)
-            holds.append(sorted(hold.tolist()))
-            self.log(f"  fold {i}: hold-out users {sorted(hold.tolist())}: "
-                     f"acc={acc * 100:.2f}%")
-        self.log(f"  среднее по фолдам: {np.mean(accs) * 100:.2f}%")
-        return GroupCheckResult(rep.name if rep else "", rank, holds, accs)
-
-
-@dataclass
-class FisherResult:
-    """!
-    @brief Результаты исследования по Фишеру.
-    """
-    ## @brief Оценки Фишера всех WAP (в порядке номеров).
-    scores: np.ndarray
-    ## @brief Исследованные размеры K.
-    sizes: List[int]
-    ## @brief Ранги (столбцы сетки).
-    ranks: List[int]
-    ## @brief Сетка точности (len(sizes) x len(ranks)), NaN — ранг недоступен.
-    accuracy: np.ndarray
-    ## @brief Сетка времени распознавания, с.
-    recognition: np.ndarray
-    ## @brief Время обучения для каждого K, с.
-    train_times: List[float]
-    ## @brief Критерий tr(Sb)/tr(Sw) для каждого K.
-    separability: List[float]
-    ## @brief Все строки результатов (для сводной таблицы).
-    rows: List[RankResult]
-
-
-class FisherStudy:
-    """!
-    @brief Исследование: сколько WAP по Фишеру и какой ранг нужны.
-    """
-
-    def __init__(self, normalizer: RssiNormalizer, log: LogFn, name_width: int = 68):
-        """!
-        @brief Создаёт исследование.
-        @param normalizer Нормализатор RSSI.
-        @param log Вывод отчёта.
-        @param name_width Ширина поля «rank=…» в строках отчёта.
-        """
-        self.norm = normalizer
-        self.log = log
-        self.name_width = name_width
-
-    def run(self, xtr_raw, ytr, xva_raw, yva, sizes, ranks) -> FisherResult:
-        """!
-        @brief Для каждого K обучает SVD-классификатор и перебирает ранги.
-        @param xtr_raw Сырые RSSI train.
-        @param ytr Метки train.
-        @param xva_raw Сырые RSSI валидации.
-        @param yva Метки валидации.
-        @param sizes Размеры K.
-        @param ranks Ранги.
-        @return FisherResult.
-        """
-        scores = FisherCriterion.feature_scores(self.norm.unit(xtr_raw), ytr)
-        n_pos = int((scores > 0).sum())
-        self.log("\n== Критерий Фишера: отбор WAP ==")
-        self.log(f"  WAP с ненулевой оценкой: {n_pos} из {scores.size}")
-        top = FisherCriterion.top_features(scores, 10)
-        self.log("  10 лучших WAP: " + ", ".join(
-            f"WAP{j + 1:03d}({scores[j]:.3f})" for j in top))
-
-        sizes = sorted({min(int(k), scores.size) for k in sizes if int(k) > 0})
-        acc = np.full((len(sizes), len(ranks)), np.nan)
-        rec = np.full((len(sizes), len(ranks)), np.nan)
-        train_times, sep, rows = [], [], []
-        study = RankStudy(self.log, self.name_width)
-        for i, k in enumerate(sizes):
-            rep = FisherRepresentation(self.norm, k, scores)
-            rep.prepare_train(xtr_raw, ytr)
-            t_train = rep.fit(max(ranks))
-            rep.prepare_queries(xva_raw)
-            j_val = rep.separability()
-            self.log(f"\n-- K = {k} WAP: train {t_train:.4f} c, "
-                     f"tr(Sb)/tr(Sw) = {j_val:.4f}")
-            k_rows = study.run(rep, t_train, rep.usable_ranks(ranks), yva)
-            for row in k_rows:
-                j = list(ranks).index(row.rank)
-                acc[i, j] = row.accuracy
-                rec[i, j] = row.recognition_time
-            rows.extend(k_rows)
-            train_times.append(t_train)
-            sep.append(j_val)
-        return FisherResult(scores, sizes, list(ranks), acc, rec, train_times, sep, rows)
 
 
 @dataclass
@@ -689,9 +464,9 @@ class PrototypeResult:
     ## @brief Число валидационных отпечатков каждого класса.
     val_counts: np.ndarray
     ## @brief Строка итогов для скалярного произведения.
-    dot: RankResult
+    dot: "PrototypeScore"
     ## @brief Строка итогов для косинуса (эталоны единичной длины).
-    cosine: RankResult
+    cosine: "PrototypeScore"
     ## @brief Точность по классам, скалярное произведение.
     dot_per_class: np.ndarray
     ## @brief Точность по классам, косинус.
@@ -704,7 +479,7 @@ class PrototypeStudy:
     по скалярному произведению.
 
     @details Векторы берутся в полном представлении (520 WAP -> [0, 1] ->
-    единичная энергия), как у full-520 SVD. Для каждого класса считается
+    единичная энергия), как у SVD при M = 520. Для каждого класса считается
     эталон, затем каждый валидационный отпечаток скалярно умножается на все
     13 эталонов и относится к классу с наибольшим произведением. Для
     сравнения тот же расчёт повторяется с эталонами единичной длины
@@ -729,7 +504,7 @@ class PrototypeStudy:
         @param ytr Метки train.
         @param xva Признаки валидации.
         @param yva Метки валидации.
-        @return (RankResult, точность по классам).
+        @return (PrototypeScore, точность по классам).
         """
         t0 = perf_counter()
         clf.fit(xtr, ytr)
@@ -738,7 +513,7 @@ class PrototypeStudy:
         pred = clf.predict(xva)
         rec_time = perf_counter() - t0
         acc, bacc, facc = ClassificationMetrics.all(pred, yva)
-        row = RankResult(name, 1, train_time, rec_time, acc, bacc, facc)
+        row = PrototypeScore(name, train_time, rec_time, acc, bacc, facc)
         return row, ClassificationMetrics.per_class_accuracy(pred, yva, clf.classes)
 
     def run(self, xtr_raw, ytr, xva_raw, yva) -> PrototypeResult:
@@ -779,20 +554,10 @@ class PrototypeStudy:
 @dataclass
 class ExperimentReport:
     """!
-    @brief Всё, что даёт эксперимент: таблицы, статистики, проверки.
+    @brief Всё, что даёт эксперимент.
     """
-    ## @brief Строки full и compact.
-    rows: List[RankResult] = field(default_factory=list)
-    ## @brief Метки классов.
-    classes: np.ndarray = None
-    ## @brief Mmax по классам.
-    mmax_by_class: Dict[int, int] = field(default_factory=dict)
-    ## @brief Счётчики обнаруженных AP по классам.
-    counts_by_class: Dict[int, np.ndarray] = field(default_factory=dict)
-    ## @brief Проверки по USERID.
-    group_checks: List[GroupCheckResult] = field(default_factory=list)
-    ## @brief Результаты по Фишеру (None, если отключено).
-    fisher: Optional[FisherResult] = None
+    ## @brief Отбор точек доступа и сетка M x r.
+    selection: Optional[ApSelectionResult] = None
     ## @brief Результаты по эталонам (None, если отключено).
     prototypes: Optional[PrototypeResult] = None
     ## @brief Полное время, с.
@@ -803,11 +568,10 @@ class ExperimentReport:
 
 class ExperimentRunner:
     """!
-    @brief Весь эксперимент: full vs compact по рангам, USERID, эталоны, Фишер.
+    @brief Весь эксперимент: отбор WAP по Фишеру x ранг SVD, затем эталоны.
 
-    @details Порядок шагов и текст вывода повторяют исходный скрипт, затем
-    добавляется раздел по Фишеру. Каждая строка отчёта передаётся в log
-    сразу, поэтому окно может показывать прогресс.
+    @details Каждая строка отчёта передаётся в log сразу, поэтому окно может
+    показывать прогресс.
     """
 
     def __init__(self, train: UjiDataset, val: UjiDataset,
@@ -840,106 +604,38 @@ class ExperimentRunner:
         """!
         @brief Выполняет эксперимент целиком.
         @return ExperimentReport.
+        @exception ValueError Если столбцы WAP в train и валидации не совпадают.
         """
         total_t0 = perf_counter()
-        cfg, rep = self.cfg, self.report
-        rng = np.random.default_rng(cfg.seed)
-        ranks = sorted(set(int(r) for r in cfg.ranks if int(r) > 0))
-        rmax = max(ranks)
-
+        rep = self.report
+        if self.train.wap_cols != self.val.wap_cols:
+            raise ValueError("Состав или порядок столбцов WAP в обучающем и валидационном "
+                             "файлах не совпадает. Сравнение невозможно.")
         xtr_raw, ytr = self.train.wap_matrix(), self.train.labels()
         xva_raw, yva = self.val.wap_matrix(), self.val.labels()
         classes = np.unique(ytr)
-        rep.classes = classes
 
-        self.log(f"train {xtr_raw.shape}, val {xva_raw.shape}, "
-                 f"classes(building*10+floor)={len(classes)}")
-        if self.val.cols.space is not None:
-            self.log(f"SPACEID в валидации: "
-                     f"{sorted(self.val.df[self.val.cols.space].unique())} "
-                     "-> класс = здание+этаж")
-        if self.train.cols.user is not None and self.val.cols.user is not None:
-            self.log(f"USERID train={sorted(self.train.df[self.train.cols.user].unique())}, "
-                     f"val={sorted(self.val.df[self.val.cols.user].unique())}\n")
+        self.log(RULE)
+        self.log("UJIIndoorLoc: SVD-классификация, полная и сокращённая матрица RSSI")
+        self.log(RULE)
+        self.log(f"Обучающая выборка: {xtr_raw.shape[0]} измерений, {xtr_raw.shape[1]} признаков")
+        self.log(f"Валидационная выборка: {xva_raw.shape[0]} измерений")
+        self.log(f"Классов (здание*10 + этаж): {len(classes)} -> {list(map(int, classes))}")
 
-        # ---------------- FULL 520 ----------------
-        full = FullRepresentation(self.norm)
-        t0 = perf_counter()
-        full.prepare_train(xtr_raw, ytr)
-        full.prepare_queries(xva_raw)
-        prep_full_time = perf_counter() - t0
-        self.log("== SVD: полные данные 520 признаков ==")
-        train_full_time = full.fit(rmax)
-        self.log(f"  время обучения (13 SVD): {train_full_time:.4f} c")
-        self.log(f"  время подготовки full:   {prep_full_time:.4f} c")
-        study = RankStudy(self.log, cfg.name_width)
-        rep.rows.extend(study.run(full, train_full_time, full.usable_ranks(ranks), yva))
+        # Предобработка общая для всех веток, поэтому вынесена за пределы замеров.
+        xtr_scaled, xva_scaled = self.norm.unit(xtr_raw), self.norm.unit(xva_raw)
+        rep.selection = ApSelectionStudy(self.norm, self.log).run(
+            xtr_scaled, ytr, xva_scaled, yva, self.cfg)
 
-        # ---------------- COMPACT ----------------
-        self.log("\n== SVD: обрезанные данные, отдельный Mmax для каждого из 13 классов ==")
-        compact = CompactRepresentation(self.norm)
-        compact_build_time = compact.prepare_train(xtr_raw, ytr)
-        train_compact_time = compact.fit(rmax)
-        compact.prepare_queries(xva_raw)
-        rep.mmax_by_class = compact.mmax_by_class
-        rep.counts_by_class = compact.counts_by_class
-        for line in ReportFormatter.compact_statistics(classes, compact.counts_by_class,
-                                                       compact.mmax_by_class):
-            self.log(line)
-        self.log(f"  время обучения (13 SVD): {train_compact_time:.4f} c")
-        self.log(f"  время построения compact train-матриц: {compact_build_time:.4f} c")
-        self.log(f"  максимальный общий сравнимый ранг: {compact.classifier.min_rank()}")
-        rep.rows.extend(study.run(compact, train_compact_time,
-                                  compact.usable_ranks(ranks), yva))
-
-        # ---------------- сводка ----------------
-        for line in ReportFormatter.rank_table(rep.rows):
-            self.log(line)
-        best_full = best_row(rep.rows, "full-520")
-        best_compact = best_row(rep.rows, "compact")
-        self.log("\n== Лучшие результаты ==")
-        self.log(ReportFormatter.best_line("FULL:   ", best_full))
-        self.log(ReportFormatter.best_line("COMPACT:", best_compact))
-        self.log("\n== Сравнение лучшего результата ==")
-        self.log(f"  Δ accuracy (compact - full): "
-                 f"{(best_compact.accuracy - best_full.accuracy) * 100:+.2f} п.п.")
-        self.log(f"  Δ train time: "
-                 f"{best_compact.train_time - best_full.train_time:+.4f} c")
-        self.log(f"  Δ recognition time: "
-                 f"{best_compact.recognition_time - best_full.recognition_time:+.4f} c")
-
-        # ---------------- USERID ----------------
-        if cfg.group_check and self.train.cols.user is not None:
-            users = self.train.users()
-            checker = UserGroupCheck(self.norm, rng, cfg.folds, self.log)
-            rep.group_checks.append(checker.run(
-                lambda: FullRepresentation(self.norm),
-                "Group check USERID, full 520, только SVD",
-                xtr_raw, ytr, users, best_full.rank))
-            rep.group_checks.append(checker.run(
-                lambda: CompactRepresentation(self.norm),
-                "Group check USERID, compact, только SVD",
-                xtr_raw, ytr, users, best_compact.rank))
-
-        # ---------------- эталоны ----------------
-        if cfg.prototypes:
+        if self.cfg.prototypes:
             pr = PrototypeStudy(self.norm, self.log).run(xtr_raw, ytr, xva_raw, yva)
             rep.prototypes = pr
-            self.log(f"  Δ accuracy (скалярное - лучший full SVD): "
-                     f"{(pr.dot.accuracy - best_full.accuracy) * 100:+.2f} п.п.")
-
-        # ---------------- Фишер ----------------
-        if cfg.fisher and cfg.fisher_sizes:
-            fs = FisherStudy(self.norm, self.log, cfg.name_width)
-            rep.fisher = fs.run(xtr_raw, ytr, xva_raw, yva, cfg.fisher_sizes, ranks)
-            best_f = max(rep.fisher.rows, key=lambda r: r.accuracy)
-            self.log("\n== Лучший результат по Фишеру ==")
-            self.log(ReportFormatter.best_line(f"{best_f.representation}:", best_f))
-            self.log(f"  Δ accuracy (fisher - full): "
-                     f"{(best_f.accuracy - best_full.accuracy) * 100:+.2f} п.п.")
+            full = rep.selection.full
+            self.log(f"  Δ accuracy (скалярное - полная матрица SVD, r={full.r}): "
+                     f"{(pr.dot.accuracy - full.acc) * 100:+.2f} п.п.")
 
         rep.total_time = perf_counter() - total_t0
-        self.log(f"\nОбщее время выполнения: {rep.total_time:.2f} c")
+        self.log(f"\nОбщее время выполнения: {rep.total_time:.2f} с")
         return rep
 
 

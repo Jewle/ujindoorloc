@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """!
 @file research_controller.py
-@brief Контроллер окна исследования редукции (SVD, compact, Фишер).
+@brief Контроллер окна исследования (отбор WAP по Фишеру x ранг SVD, эталоны).
 """
 
 import os
@@ -27,13 +27,10 @@ class ResearchController(Controller):
 
     ## @brief Период опроса модели, мс.
     POLL_MS = 100
-    ## @brief Ширина поля «rank=…» в отчёте окна (в консоли — 68).
-    GUI_NAME_WIDTH = 9
     ## @brief Имена PNG-файлов для вкладок (в порядке ResearchPlotter.TITLES).
-    FILE_NAMES = ["01_accuracy_vs_rank", "02_recognition_time", "03_train_time",
-                  "04_mmax_by_class", "05_fisher_scores", "06_fisher_grid",
-                  "07_fisher_vs_k", "08_userid_folds",
-                  "09_prototype_accuracy", "10_prototypes"]
+    FILE_NAMES = ["01_accuracy_vs_rank", "02_best_vs_m", "03_grid_m_r",
+                  "04_cost_vs_m", "05_fisher_scores", "06_tolerance",
+                  "07_degeneracy", "08_prototype_accuracy", "09_prototypes"]
 
     def __init__(self, model: ResearchModel, view: ResearchView):
         """!
@@ -72,10 +69,8 @@ class ResearchController(Controller):
         cfg = model.cfg
         view = ResearchView(master, ResearchPlotter.TITLES,
                             ", ".join(str(r) for r in cfg.ranks),
-                            ", ".join(str(k) for k in cfg.fisher_sizes),
-                            model.val_path)
-        view.group_var.set(cfg.group_check)
-        view.fisher_on.set(cfg.fisher)
+                            ", ".join(str(m) for m in cfg.m_grid),
+                            cfg.timing_repeats, model.val_path)
         view.proto_on.set(cfg.prototypes)
         return cls(model, view)
 
@@ -88,16 +83,14 @@ class ResearchController(Controller):
             return
         try:
             ranks = parse_int_list(self.view.ranks_var.get())
-            sizes = (parse_int_list(self.view.fisher_var.get())
-                     if self.view.fisher_on.get() else [])
-        except ValueError as exc:
+            m_grid = parse_int_list(self.view.m_var.get())
+            repeats = max(1, int(self.view.repeats_var.get()))
+        except (ValueError, tk.TclError) as exc:
             self.view.show_error("Параметры", f"Неверный список чисел: {exc}")
             return
-        self.model.cfg = ExperimentConfig(ranks=ranks, fisher_sizes=sizes,
-                                          group_check=self.view.group_var.get(),
-                                          fisher=self.view.fisher_on.get(),
-                                          prototypes=self.view.proto_on.get(),
-                                          name_width=self.GUI_NAME_WIDTH)
+        self.model.cfg = ExperimentConfig(m_grid=m_grid, ranks=ranks,
+                                          timing_repeats=repeats,
+                                          prototypes=self.view.proto_on.get())
         self.model.start()
         self._start_polling()
 

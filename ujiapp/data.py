@@ -6,11 +6,9 @@
 @details Здесь три класса:
 - UjiColumns — какие столбцы CSV что означают (WAP, координаты, здание…);
 - UjiDataset — загруженная таблица и все выборки, которые нужны окнам и
-  исследованию: точки этажа, комнаты, классы (здание, этаж), метки,
-  пользователи;
+  исследованию: точки этажа, комнаты, классы (здание, этаж), метки;
 - UjiDataLoader — поиск файла и чтение CSV;
-- RssiNormalizer — нормализация RSSI для исследования (полный 520-мерный
-  вектор и compact-вектор). Сами формулы лежат в math_core.RssiMath, здесь
+- RssiNormalizer — нормализация RSSI для исследования. Сами формулы лежат в math_core.RssiMath, здесь
   они только применяются с параметрами датасета.
 """
 
@@ -71,8 +69,6 @@ class UjiColumns:
     space: Optional[str]
     ## @brief Столбец RELATIVEPOSITION или None.
     relpos: Optional[str]
-    ## @brief Столбец USERID или None.
-    user: Optional[str]
 
     @classmethod
     def detect(cls, columns: Sequence[str]) -> "UjiColumns":
@@ -90,8 +86,7 @@ class UjiColumns:
                    lon=find_col(cols, "LONGITUDE"), lat=find_col(cols, "LATITUDE"),
                    floor=find_col(cols, "FLOOR"), bld=find_col(cols, "BUILDINGID"),
                    space=find_col_opt(cols, "SPACEID"),
-                   relpos=find_col_opt(cols, "RELATIVEPOSITION"),
-                   user=find_col_opt(cols, "USERID"))
+                   relpos=find_col_opt(cols, "RELATIVEPOSITION"))
 
 
 class UjiDataset:
@@ -159,16 +154,6 @@ class UjiDataset:
         """
         return (self.df[self.cols.bld].to_numpy() * 10
                 + self.df[self.cols.floor].to_numpy()).astype(int)
-
-    def users(self) -> np.ndarray:
-        """!
-        @brief Вектор USERID.
-        @return Массив длины N.
-        @exception KeyError Если в таблице нет USERID.
-        """
-        if self.cols.user is None:
-            raise KeyError("В таблице нет столбца USERID")
-        return self.df[self.cols.user].to_numpy()
 
     def unique_values(self, col: Optional[str]) -> List[int]:
         """!
@@ -360,10 +345,9 @@ class RssiNormalizer:
 
     @details Хранит параметры датасета (значение «не обнаружен» и нижнюю
     границу RSSI) и применяет к матрицам формулы из math_core:
-    - full(): 520 признаков -> [0, 1] -> нормирование строк по энергии;
-    - unit(): только перевод в [0, 1] (для оценок Фишера);
-    - compact_class(): матрица класса в compact-виде и её Mmax;
-    - compact_samples(): произвольные отпечатки, приведённые к заданному Mmax.
+    - unit(): перевод в [0, 1] (to_scale исследования);
+    - full(): [0, 1] и нормирование строк по энергии;
+    - normalize_rows(): нормирование строк уже приведённой матрицы.
     """
 
     def __init__(self, not_detected: int = config.NOT_DETECTED,
@@ -394,6 +378,15 @@ class RssiNormalizer:
         """
         return RssiMath.normalize_energy(self.unit(raw))
 
+    @staticmethod
+    def normalize_rows(x: np.ndarray) -> np.ndarray:
+        """!
+        @brief Нормирование строк по энергии (длина каждой строки 1).
+        @param x Матрица, уже приведённая к [0, 1].
+        @return Новая матрица.
+        """
+        return RssiMath.normalize_energy(x)
+
     def detected_counts(self, raw: np.ndarray) -> np.ndarray:
         """!
         @brief Число обнаруженных WAP в каждой строке.
@@ -401,31 +394,3 @@ class RssiNormalizer:
         @return Вектор счётчиков.
         """
         return RssiMath.detected_counts(raw, self.not_detected)
-
-    def compact_class(self, raw_class: np.ndarray) -> Tuple[np.ndarray, int, np.ndarray]:
-        """!
-        @brief Compact-матрица одного класса.
-        @details Mmax класса = максимум числа обнаруженных AP по его
-        измерениям. Каждая строка упаковывается RssiMath.compact_rows() до
-        длины Mmax и нормируется по энергии.
-        @param raw_class Сырые RSSI всех train-измерений класса (Nc x 520).
-        @return (X, Mmax, counts): матрица Nc x Mmax, Mmax и вектор счётчиков.
-        """
-        counts = self.detected_counts(raw_class)
-        mmax = int(counts.max()) if len(counts) else 0
-        x = RssiMath.compact_rows(raw_class, mmax, self.not_detected, self.rssi_floor)
-        if mmax == 0:
-            return x, mmax, counts
-        return RssiMath.normalize_energy(x), mmax, counts
-
-    def compact_samples(self, raw: np.ndarray, mmax: int) -> np.ndarray:
-        """!
-        @brief Приводит произвольные отпечатки к размерности Mmax класса.
-        @param raw Сырые RSSI (N x 520).
-        @param mmax Целевая длина.
-        @return Матрица (N x mmax) с единичной энергией строк.
-        """
-        x = RssiMath.compact_rows(raw, mmax, self.not_detected, self.rssi_floor)
-        if mmax == 0:
-            return x
-        return RssiMath.normalize_energy(x)

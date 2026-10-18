@@ -9,7 +9,7 @@
 python3 main.py
 @endcode
 Консольный прогон исследования без окон (вывод как у
-svd_ujiindoorloc_full_vs_compact_2.py плюс раздел по Фишеру):
+uji_svd_ap_selection.py без проверки по USERID плюс раздел эталонов):
 @code
 python3 main.py --cli
 @endcode

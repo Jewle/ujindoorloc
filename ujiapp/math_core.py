@@ -8,7 +8,7 @@
 переиспользовать отдельно от интерфейса. Классы ядра:
 
 - RssiMath — операции над сырыми RSSI: маска обнаружения, перевод в [0, 1],
-  нормирование по энергии, compact-упаковка «только обнаруженные + нули»;
+  нормирование по энергии;
 - RssiStatistics — статистики для тепловых карт: доля обнаружения WAP,
   средний RSSI по обнаружениям, порядок столбцов;
 - Geometry — геометрия рамки выделенной комнаты;
@@ -16,16 +16,15 @@
   проекции на него;
 - SubspaceClassifier — классификатор «ближайшее подпространство» по набору
   базисов классов;
-- FisherCriterion — критерий Фишера: оценка каждого признака и отношение
-  следов межклассового и внутриклассового разброса;
+- FisherCriterion — критерий Фишера для каждого WAP и отбор M лучших;
 - PrototypeClassifier — эталон класса (среднее его векторов) и
   распознавание по скалярному произведению с эталонами;
-- ClassificationMetrics — точность по классу, зданию и этажу;
-- GroupSplitter — разбиение групп (пользователей) на фолды.
+- ClassificationMetrics — точность по классу, зданию и этажу, число
+  умножений на распознавание.
 """
 
 import warnings
-from typing import Callable, Dict, Iterable, List, Tuple
+from typing import Callable, Dict, Tuple
 
 import numpy as np
 from numpy.linalg import svd
@@ -91,36 +90,6 @@ class RssiMath:
         n = np.linalg.norm(x, axis=1, keepdims=True)
         n[n == 0.0] = 1.0
         return x / n
-
-    @staticmethod
-    def compact_rows(rssi: np.ndarray, width: int, not_detected: int,
-                     rssi_floor: float) -> np.ndarray:
-        """!
-        @brief Compact-упаковка: только обнаруженные RSSI, дополненные нулями.
-        @details Для каждой строки:
-          1. берутся только значения != not_detected в исходном порядке WAP;
-          2. если их больше width, лишние справа отбрасываются;
-          3. значения переводятся в [0, 1] (to_unit_range);
-          4. строка дополняется нулями справа до длины width.
-        Номер WAP при этом намеренно теряется — это ровно схема
-        «полезные RSSI + нулевое дополнение» из исходного скрипта.
-        Энергетическое нормирование здесь не делается.
-        @param rssi Матрица сырых RSSI (точки x 520).
-        @param width Длина результата (Mmax класса).
-        @param not_detected Значение «не обнаружен».
-        @param rssi_floor Нижняя граница RSSI, дБм.
-        @return Матрица (точки x width) со значениями в [0, 1].
-        """
-        out = np.zeros((len(rssi), width), dtype=np.float64)
-        if width == 0:
-            return out
-        for i, row in enumerate(rssi):
-            values = row[row != not_detected]
-            if values.size:
-                values = values[:width]
-                out[i, :values.size] = RssiMath.to_unit_range(
-                    values.reshape(1, -1), not_detected, rssi_floor)[0]
-        return out
 
     @staticmethod
     def detected_order(values: np.ndarray, not_detected: int,
@@ -305,9 +274,9 @@ class SubspaceClassifier:
 
     @details Для каждого класса хранится свой SvdSubspace. Отпечаток относится
     к тому классу, на подпространство которого его проекция длиннее всего.
-    Пространства признаков у классов могут быть разными (compact-вариант),
-    поэтому при распознавании передаётся функция, выдающая признаки для
-    конкретного класса.
+    В общем виде пространства признаков у классов могут быть разными,
+    поэтому scores()/predict() принимают функцию, выдающую признаки для
+    конкретного класса; для общего пространства есть predict_shared().
     """
 
     def __init__(self):
@@ -395,7 +364,7 @@ class SubspaceClassifier:
 
 class FisherCriterion:
     """!
-    @brief Критерий Фишера для отбора признаков и оценки разделимости классов.
+    @brief Критерий Фишера для отбора точек доступа (столбцов WAP).
 
     @details Для признака j с общим средним m_j, средним в классе m_cj,
     дисперсией в классе s2_cj и размером класса n_c:
@@ -405,10 +374,8 @@ class FisherCriterion:
         оценка Фишера         F_j = B_j / W_j
 
     Большое F_j означает, что признак сильно меняется между классами и слабо
-    внутри класса, то есть хорошо их разделяет. Суммы B_j и W_j по всем
-    признакам — это следы матриц межклассового (Sb) и внутриклассового (Sw)
-    разброса; их отношение tr(Sb)/tr(Sw) — скалярный критерий разделимости
-    всего пространства.
+    внутри класса, то есть хорошо их разделяет. Считается только по
+    обучающей выборке.
     """
 
     ## @brief Защита от деления на ноль для постоянных признаков.
@@ -443,31 +410,22 @@ class FisherCriterion:
         @return Вектор оценок длины D.
         """
         between, within = cls.scatter_per_feature(x, y)
-        return between / np.maximum(within, cls.EPS)
+        return between / (within + cls.EPS)
 
     @staticmethod
-    def top_features(scores: np.ndarray, k: int) -> np.ndarray:
+    def select_columns(scores: np.ndarray, m: int) -> np.ndarray:
         """!
-        @brief Индексы k признаков с наибольшей оценкой Фишера.
-        @details Сортировка устойчивая, поэтому при равных оценках выигрывает
-        меньший номер WAP. Результат возвращается в порядке убывания оценки.
+        @brief Индексы m признаков с наибольшей оценкой Фишера.
+        @details Как select_columns() в uji_svd_ap_selection.py: столбцы
+        сортируются по убыванию оценки, берутся первые m, затем индексы
+        упорядочиваются по возрастанию. Набор фиксирован и одинаков для всех
+        измерений и классов, то есть R^520 -> R^m — линейная проекция.
         @param scores Вектор оценок (см. feature_scores()).
-        @param k Сколько признаков оставить (обрезается до len(scores)).
-        @return Массив индексов длины min(k, D).
+        @param m Сколько признаков оставить.
+        @return Отсортированный массив индексов длины min(m, D).
         """
-        order = np.argsort(-scores, kind="stable")
-        return order[:min(k, scores.size)]
-
-    @classmethod
-    def trace_ratio(cls, x: np.ndarray, y: np.ndarray) -> float:
-        """!
-        @brief Скалярный критерий разделимости J = tr(Sb) / tr(Sw).
-        @param x Матрица признаков (N x D).
-        @param y Метки классов.
-        @return Значение J (больше — классы разделены лучше).
-        """
-        between, within = cls.scatter_per_feature(x, y)
-        return float(between.sum() / max(within.sum(), cls.EPS))
+        order = np.argsort(scores)[::-1][:m]
+        return np.sort(order)
 
 
 class PrototypeClassifier:
@@ -591,6 +549,19 @@ class ClassificationMetrics:
 
 
     @staticmethod
+    def online_mac(m: int, r: int, n_classes: int) -> int:
+        """!
+        @brief Теоретическое число умножений на распознавание одного отпечатка.
+        @details Выборка столбцов — индексация (бесплатно), нормирование
+        ~2M, проекция на базисы всех классов n_classes * r * M.
+        @param m Размерность пространства признаков.
+        @param r Ранг базиса.
+        @param n_classes Число классов.
+        @return n_classes * r * m + 2 * m.
+        """
+        return n_classes * r * m + 2 * m
+
+    @staticmethod
     def per_class_accuracy(pred: np.ndarray, true: np.ndarray,
                            classes: np.ndarray) -> np.ndarray:
         """!
@@ -607,35 +578,3 @@ class ClassificationMetrics:
             if m.any():
                 out[k] = float((pred[m] == c).mean())
         return out
-
-
-class GroupSplitter:
-    """!
-    @brief Разбиение групп (например, USERID) на фолды для проверки обобщения.
-    """
-
-    @staticmethod
-    def folds(groups: np.ndarray, n_folds: int,
-              rng: np.random.Generator) -> List[np.ndarray]:
-        """!
-        @brief Случайно делит уникальные группы на n_folds почти равных частей.
-        @details Повторяет исходный скрипт: np.array_split(rng.permutation(uid)).
-        Каждый вызов сдвигает состояние rng, поэтому порядок вызовов важен для
-        воспроизводимости.
-        @param groups Вектор групп для всех строк.
-        @param n_folds Число фолдов.
-        @param rng Генератор случайных чисел numpy.
-        @return Список массивов групп, отложенных в каждом фолде.
-        """
-        uid = np.unique(groups)
-        return np.array_split(rng.permutation(uid), n_folds)
-
-    @staticmethod
-    def holdout_mask(groups: np.ndarray, hold: Iterable) -> np.ndarray:
-        """!
-        @brief Маска строк, чья группа отложена в фолде.
-        @param groups Вектор групп для всех строк.
-        @param hold Группы текущего фолда.
-        @return Булева маска длины len(groups).
-        """
-        return np.isin(groups, hold)

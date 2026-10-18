@@ -16,8 +16,8 @@ class ResearchView(View):
     @brief Виджеты окна исследования.
 
     @details
-    - верхняя панель: ранги, размеры K по Фишеру, флажки «проверка по
-      USERID», «критерий Фишера» и «эталоны», кнопка «Запустить», справа — сохранение
+    - верхняя панель: размерности M, ранги r, число повторов замера
+      времени, флажок «эталоны», кнопка «Запустить», справа — сохранение
       отчёта и PNG всех графиков;
     - вторая панель: путь к валидационной выборке и кнопка выбора файла;
     - слева — текстовый отчёт моноширинным шрифтом (как вывод скрипта в
@@ -26,32 +26,31 @@ class ResearchView(View):
     """
 
     def __init__(self, master: tk.Misc, plot_titles: Sequence[str],
-                 ranks_text: str, fisher_text: str, val_path: str):
+                 ranks_text: str, m_text: str, repeats: int, val_path: str):
         """!
         @brief Строит окно.
         @param master Главное окно.
         @param plot_titles Названия вкладок графиков (по порядку).
         @param ranks_text Начальный текст поля рангов.
-        @param fisher_text Начальный текст поля размеров K.
+        @param m_text Начальный текст поля размерностей M.
+        @param repeats Начальное число повторов замера времени.
         @param val_path Начальный путь к валидации.
         """
-        super().__init__(master, "UJIndoorLoc — исследование редукции (SVD, Фишер)",
+        super().__init__(master, "UJIndoorLoc — исследование: отбор WAP по Фишеру и SVD",
                          "1400x860")
         bar = self.make_bar()
-        self.add_label(bar, "Ранги SVD:")
+        self.add_label(bar, "M (WAP по Фишеру):")
+        ## @brief Текст поля размерностей M.
+        self.m_var = tk.StringVar(value=m_text)
+        self.add_entry(bar, self.m_var, 30, padx=(2, 10))
+        self.add_label(bar, "Ранги r:")
         ## @brief Текст поля рангов.
         self.ranks_var = tk.StringVar(value=ranks_text)
-        self.add_entry(bar, self.ranks_var, 26, padx=(2, 10))
-        self.add_label(bar, "Фишер, K WAP:")
-        ## @brief Текст поля размеров K.
-        self.fisher_var = tk.StringVar(value=fisher_text)
-        self.add_entry(bar, self.fisher_var, 24, padx=(2, 10))
-        ## @brief Флажок проверки по USERID.
-        self.group_var = tk.BooleanVar(value=True)
-        self.add_checkbutton(bar, "проверка по USERID", self.group_var, padx=(0, 10))
-        ## @brief Флажок исследования по Фишеру.
-        self.fisher_on = tk.BooleanVar(value=True)
-        self.add_checkbutton(bar, "критерий Фишера", self.fisher_on, padx=(0, 10))
+        self.add_entry(bar, self.ranks_var, 22, padx=(2, 10))
+        self.add_label(bar, "Повторов замера:")
+        ## @brief Число повторов замера времени.
+        self.repeats_var = tk.IntVar(value=repeats)
+        self.add_spinbox(bar, self.repeats_var, 1, 50, 1, 4, padx=(2, 10))
         ## @brief Флажок исследования эталонов.
         self.proto_on = tk.BooleanVar(value=True)
         self.add_checkbutton(bar, "эталоны", self.proto_on, padx=(0, 10))
