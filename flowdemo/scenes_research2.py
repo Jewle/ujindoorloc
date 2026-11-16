@@ -2278,6 +2278,11 @@ def _shrink(img: np.ndarray, k: int) -> np.ndarray:
     return (a + 0.5).astype(np.uint8)
 
 
+## @brief Сколько первых вкладок исследования показывает презентация: вкладки
+## параллельного распознавания (CPU/GPU) появились позже и в сцены не входят.
+PLOTS_SHOWN = 9
+
+
 def _plot_images(ex) -> List[Tuple[str, np.ndarray, np.ndarray]]:
     """!
     @brief Все 9 графиков ResearchPlotter по настоящему отчёту (кэш ex._r2_plots).
@@ -2290,7 +2295,7 @@ def _plot_images(ex) -> List[Tuple[str, np.ndarray, np.ndarray]]:
     if cached is not None:
         return cached
     out = []
-    for title, draw in ResearchPlotter().plots().items():
+    for title, draw in list(ResearchPlotter().plots().items())[:PLOTS_SHOWN]:
         fig = Figure(figsize=(8, 5.5), dpi=42)
         canvas = FigureCanvasAgg(fig)
         draw(fig, ex.report)
@@ -2379,7 +2384,7 @@ class ReportDone(Scene):
         rep = ex.report
         plots = _plot_images(ex)
         n_pl = len(plots)
-        files = list(ResearchController.FILE_NAMES)
+        files = list(ResearchController.FILE_NAMES)[:PLOTS_SHOWN]
 
         boxes = _top_chain(self, [
             ("ExperimentRunner", "run() → report", "lib"),

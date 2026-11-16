@@ -1,7 +1,8 @@
 # -*- coding: utf-8 -*-
 """!
 @file research_controller.py
-@brief Контроллер окна исследования (отбор WAP по Фишеру x ранг SVD, эталоны).
+@brief Контроллер окна исследования (отбор WAP по Фишеру x ранг SVD, эталоны,
+параллельное распознавание на CPU и GPU).
 """
 
 import os
@@ -30,7 +31,8 @@ class ResearchController(Controller):
     ## @brief Имена PNG-файлов для вкладок (в порядке ResearchPlotter.TITLES).
     FILE_NAMES = ["01_accuracy_vs_rank", "02_best_vs_m", "03_grid_m_r",
                   "04_cost_vs_m", "05_fisher_scores", "06_tolerance",
-                  "07_degeneracy", "08_prototype_accuracy", "09_prototypes"]
+                  "07_degeneracy", "08_prototype_accuracy", "09_prototypes",
+                  "10_parallel_time", "11_parallel_steps"]
 
     def __init__(self, model: ResearchModel, view: ResearchView):
         """!
@@ -72,6 +74,7 @@ class ResearchController(Controller):
                             ", ".join(str(m) for m in cfg.m_grid),
                             cfg.timing_repeats, model.val_path)
         view.proto_on.set(cfg.prototypes)
+        view.parallel_on.set(cfg.parallel)
         return cls(model, view)
 
     # ---------------------------- команды --------------------------------
@@ -90,7 +93,9 @@ class ResearchController(Controller):
             return
         self.model.cfg = ExperimentConfig(m_grid=m_grid, ranks=ranks,
                                           timing_repeats=repeats,
-                                          prototypes=self.view.proto_on.get())
+                                          prototypes=self.view.proto_on.get(),
+                                          parallel=self.view.parallel_on.get(),
+                                          device=self.model.cfg.device)
         self.model.start()
         self._start_polling()
 

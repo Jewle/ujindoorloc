@@ -5,7 +5,8 @@
 
 @details Каждый метод получает фигуру, очищает её и рисует один график
 по ExperimentReport. Графики отбора точек доступа строятся по сетке M x r
-из research.ApSelectionStudy, графики эталонов — по research.PrototypeStudy.
+из research.ApSelectionStudy, графики эталонов — по research.PrototypeStudy,
+графики параллельного распознавания — по research.ParallelRecognitionStudy.
 """
 
 from typing import Callable, Dict
@@ -25,7 +26,7 @@ class ResearchPlotter:
 
     ## @brief Названия вкладок в порядке показа.
     TITLES = ["Точность от r", "Лучшая от M", "Сетка M x r", "Время", "Фишер",
-              "Допуск", "Диагностика", "Эталоны", "Все эталоны"]
+              "Допуск", "Диагностика", "Эталоны", "Все эталоны", "GPU", "Шаги"]
 
     def plots(self) -> Dict[str, Callable[[Figure, ExperimentReport], None]]:
         """!
@@ -34,7 +35,8 @@ class ResearchPlotter:
         """
         funcs = [self.accuracy_vs_rank, self.best_vs_m, self.grid, self.cost_vs_m,
                  self.fisher_scores, self.tolerance, self.degeneracy,
-                 self.prototype_accuracy, self.prototype_vectors]
+                 self.prototype_accuracy, self.prototype_vectors,
+                 self.parallel_time, self.parallel_steps]
         return dict(zip(self.TITLES, funcs))
 
     @staticmethod
@@ -367,4 +369,160 @@ class ResearchPlotter:
         ax.set_xlabel("WAP (1..520)")
         ax.set_ylabel("Класс")
         ax.set_title("Эталоны всех классов (средние нормированные векторы)")
+        fig.tight_layout()
+
+    # ------------------- параллельное распознавание -----------------------
+    ## @brief Цвет и маркер каждого способа: CPU — сплошные линии, GPU — пунктир.
+    PAR_STYLE = {
+        "cpu_classes": ("C0", "o", "-"), "cpu_gemm": ("C1", "s", "-"),
+        "cpu_gemm32": ("C2", "^", "-"), "cpu_single": ("C7", "v", "-"),
+        "gpu_classes": ("C3", "o", "--"), "gpu_gemm": ("C4", "s", "--"),
+        "gpu_gemm_raw": ("C9", "P", "--"),
+        "gpu_naive": ("C5", "D", "--"), "gpu_single": ("C8", "v", "--"),
+    }
+
+    @staticmethod
+    def _par_label(par, row) -> str:
+        """!
+        @brief Подпись способа с устройством.
+        @param par ParallelResult.
+        @param row ParallelTiming.
+        @return Строка вида "MPS: один GEMM".
+        """
+        dev = "CPU" if row.key.startswith("cpu") else par.device_short
+        return f"{dev}: {row.label}"
+
+    @staticmethod
+    def _m_axis(ax, par) -> None:
+        """!
+        @brief Ось X «M (r)» с равным шагом между исследованными M.
+        @param ax Оси.
+        @param par ParallelResult.
+        """
+        ms = sorted(par.costs)
+        ax.set_xticks(np.arange(len(ms)))
+        ax.set_xticklabels([f"{m}\nr={par.costs[m].r}" for m in ms], fontsize=6.5)
+        ax.set_xlabel("M (WAP по Фишеру), r — лучший ранг")
+
+    def parallel_time(self, fig: Figure, report: ExperimentReport) -> None:
+        """!
+        @brief Время распознавания разными способами.
+        @details Слева — время на один отпечаток от M (лучший r каждой M),
+        логарифмическая шкала; для пакетных способов это время всей валидации,
+        делённое на число отпечатков, для «по 1 отпечатку» — задержка одного
+        ответа. Справа — время всей валидации при полной матрице M = 520 и,
+        серым, пересылка данных на устройство, которая в замер не входит.
+        @param fig Фигура.
+        @param report Отчёт.
+        """
+        fig.clear()
+        par = report.parallel
+        if par is None or not par.rows:
+            self._empty(fig, "Исследование параллельного распознавания отключено")
+            return
+        ax1 = fig.add_subplot(121)
+        ms = sorted(par.costs)
+        for key in par.keys():
+            rows = par.by_key(key)
+            color, marker, ls = self.PAR_STYLE[key]
+            ax1.plot([ms.index(r.m) for r in rows], [r.per_fp * 1e6 for r in rows],
+                     color=color, marker=marker, linestyle=ls, linewidth=1.8,
+                     label=self._par_label(par, rows[0]))
+        self._m_axis(ax1, par)
+        ax1.set_yscale("log")
+        ax1.set_ylabel("Время на 1 отпечаток, мкс")
+        ax1.set_title("Время распознавания (без пересылки)")
+        ax1.grid(True, which="both", alpha=0.3)
+        ax1.legend(fontsize=7, loc="upper center", bbox_to_anchor=(0.5, -0.2), ncol=2,
+                   frameon=False)
+
+        ax2 = fig.add_subplot(122)
+        m_full = max(par.costs)
+        rows = [r for r in par.rows if r.m == m_full]
+        names = [self._par_label(par, r) for r in rows]
+        vals = [r.time * 1000 for r in rows]
+        colors = [self.PAR_STYLE[r.key][0] for r in rows]
+        if m_full in par.transfers:
+            up, bases, down = par.transfers[m_full]
+            names += [f"пересылка: отпечатки на {par.device_short}",
+                      f"пересылка: базисы на {par.device_short}", "пересылка: ответы обратно"]
+            vals += [up * 1000, bases * 1000, down * 1000]
+            colors += ["0.75"] * 3
+        y = np.arange(len(names))
+        ax2.barh(y, vals, color=colors)
+        base = rows[0].time
+        for k, v in enumerate(vals):
+            text = f"{v:.3g} мс"
+            if k < len(rows):
+                text += f"  ({base / rows[k].time:.2g}x)"
+            ax2.annotate(text, (v, k), textcoords="offset points", xytext=(3, 0),
+                         va="center", fontsize=7)
+        ax2.set_yticks(y)
+        ax2.set_yticklabels(names, fontsize=7)
+        ax2.invert_yaxis()
+        ax2.set_xscale("log")
+        ax2.margins(x=0.35)
+        ax2.set_xlabel("Вся валидация, мс")
+        ax2.set_title(f"M = {m_full}, r = {par.costs[m_full].r}: "
+                      f"{par.n_val} отпечатков")
+        ax2.grid(True, axis="x", alpha=0.3)
+        fig.tight_layout()
+
+    def parallel_steps(self, fig: Figure, report: ExperimentReport) -> None:
+        """!
+        @brief Число операций и шагов распознавания одного отпечатка.
+        @details Слева — от M: всего операций (столько шагов у одного
+        последовательного вычислителя), критический путь, если классы идут по
+        очереди, и критический путь при полном параллелизме. Справа — сколько
+        операций (запусков ядер) ставит на устройство каждый GPU-способ при
+        полной матрице.
+        @param fig Фигура.
+        @param report Отчёт.
+        """
+        fig.clear()
+        par = report.parallel
+        if par is None or not par.costs:
+            self._empty(fig, "Исследование параллельного распознавания отключено")
+            return
+        ms = sorted(par.costs)
+        costs = [par.costs[m] for m in ms]
+        ax1 = fig.add_subplot(121)
+        series = [("всего операций (1 вычислитель)", [c.work for c in costs], "C0", "o"),
+                  ("из них умножений", [c.mults for c in costs], "C1", "s"),
+                  ("шагов: классы по очереди", [c.depth_by_class for c in costs], "C3", "^"),
+                  ("шагов: всё параллельно", [c.depth for c in costs], "C2", "D")]
+        xs = np.arange(len(ms))
+        for label, vals, color, marker in series:
+            ax1.plot(xs, vals, color=color, marker=marker, linewidth=1.8, label=label)
+        for x, c in zip(xs, costs):
+            ax1.annotate(str(c.depth), (x, c.depth), textcoords="offset points",
+                         xytext=(0, -11), ha="center", fontsize=7)
+        self._m_axis(ax1, par)
+        ax1.set_yscale("log")
+        ax1.set_ylabel("На 1 отпечаток")
+        ax1.set_title("Операции и шаги распознавания")
+        ax1.grid(True, which="both", alpha=0.3)
+        ax1.legend(fontsize=7, loc="upper left")
+
+        ax2 = fig.add_subplot(122)
+        m_full = ms[-1]
+        rows = [r for r in par.rows if r.m == m_full and r.kernels]
+        if not rows:
+            ax2.set_axis_off()
+            ax2.text(0.5, 0.5, "PyTorch не установлен:\nзапусков ядер нет",
+                     ha="center", va="center", transform=ax2.transAxes)
+        else:
+            y = np.arange(len(rows))
+            ax2.barh(y, [r.kernels for r in rows],
+                     color=[self.PAR_STYLE[r.key][0] for r in rows])
+            for k, r in enumerate(rows):
+                ax2.annotate(str(r.kernels), (r.kernels, k), textcoords="offset points",
+                             xytext=(3, 0), va="center", fontsize=8)
+            ax2.set_yticks(y)
+            ax2.set_yticklabels([self._par_label(par, r) for r in rows], fontsize=7)
+            ax2.invert_yaxis()
+            ax2.margins(x=0.15)
+            ax2.set_xlabel("Операций на устройстве за один вызов")
+            ax2.set_title(f"Запуски ядер, M = {m_full}")
+            ax2.grid(True, axis="x", alpha=0.3)
         fig.tight_layout()

@@ -20,7 +20,15 @@
 - PrototypeClassifier — эталон класса (среднее его векторов) и
   распознавание по скалярному произведению с эталонами;
 - ClassificationMetrics — точность по классу, зданию и этажу, число
-  умножений на распознавание.
+  умножений на распознавание;
+- StackedSubspaces — базисы всех классов в одном массиве (C x r x M) и
+  широкой матрице M x (C*r) для распознавания одним умножением;
+- ProjectionKernels — энергии проекции на все классы на CPU: по очереди и
+  одним умножением;
+- ProjectionCost — число операций и длина критического пути (шагов)
+  последовательного и параллельного распознавания;
+- TorchDevice, TorchProjector — то же на видеокарте через PyTorch (CUDA
+  или Apple MPS), если PyTorch установлен.
 """
 
 import warnings
@@ -578,3 +586,460 @@ class ClassificationMetrics:
             if m.any():
                 out[k] = float((pred[m] == c).mean())
         return out
+
+
+# =========================================================================
+#  Параллельное распознавание: все классы сразу, CPU (numpy) и GPU (PyTorch)
+# =========================================================================
+
+class StackedSubspaces:
+    """!
+    @brief Базисы всех классов, сложенные в один трёхмерный массив.
+
+    @details Последовательный классификатор хранит 13 отдельных матриц
+    B_c (r x M) и проецирует на них отпечаток по очереди. Здесь они
+    складываются в один массив T (C x r x M), а из него — в одну «широкую»
+    матрицу W = [B_1; B_2; …; B_C]^T размером M x (C*r). Тогда проекции
+    отпечатка на все подпространства всех классов — это одно умножение
+    x W: каждый столбец W — один базисный вектор какого-то класса, и все
+    C*r скалярных произведений независимы друг от друга, т. е. могут
+    считаться одновременно.
+
+    Если у класса базисных векторов меньше r, недостающие строки заполняются
+    нулями: нулевой вектор даёт нулевую координату и не меняет энергию.
+    """
+
+    def __init__(self, classifier: "SubspaceClassifier", r: int):
+        """!
+        @brief Складывает первые r векторов базиса каждого класса.
+        @param classifier Обученный SubspaceClassifier.
+        @param r Ранг (сколько векторов взять у каждого класса).
+        """
+        ## @brief Метки классов (порядок по первой оси tensor).
+        self.classes = np.asarray(classifier.classes, dtype=int)
+        ## @brief Ранг.
+        self.r = int(r)
+        first = classifier.subspaces[int(self.classes[0])].basis
+        ## @brief Базисы (C x r x M), лишние строки — нули.
+        self.tensor = np.zeros((len(self.classes), self.r, first.shape[1]), dtype=first.dtype)
+        for k, c in enumerate(self.classes):
+            b = classifier.subspaces[int(c)].basis[:self.r]
+            self.tensor[k, :b.shape[0]] = b
+
+    @property
+    def n_classes(self) -> int:
+        """!
+        @brief Число классов C.
+        @return C.
+        """
+        return self.tensor.shape[0]
+
+    @property
+    def dim(self) -> int:
+        """!
+        @brief Размерность пространства признаков M.
+        @return M.
+        """
+        return self.tensor.shape[2]
+
+    def weight(self) -> np.ndarray:
+        """!
+        @brief Широкая матрица W (M x C*r): столбец k*r + j — j-й вектор класса k.
+        @return Новый непрерывный массив.
+        """
+        return np.ascontiguousarray(self.tensor.reshape(-1, self.dim).T)
+
+
+class ProjectionKernels:
+    """!
+    @brief Энергии проекции на все классы: эталонные реализации на numpy (CPU).
+
+    @details Обе функции возвращают матрицу E (N x C), E[i, k] = ||B_k x_i||^2.
+    - sequential() — как сейчас в программе: цикл по классам, на каждом шаге
+      умножение X B_k^T, квадрат, сумма по r;
+    - batched() — одно умножение X W на все классы сразу, затем квадрат и
+      сумма по группам из r столбцов.
+    Результаты совпадают с точностью до округления.
+    """
+
+    @staticmethod
+    def sequential(x: np.ndarray, stacked: StackedSubspaces) -> np.ndarray:
+        """!
+        @brief Последовательно по классам (13 умножений матрицы на матрицу).
+        @param x Нормированные отпечатки (N x M).
+        @param stacked Сложенные базисы.
+        @return Энергии (N x C).
+        """
+        cols = [np.sum((x @ stacked.tensor[k].T) ** 2, axis=1)
+                for k in range(stacked.n_classes)]
+        return np.column_stack(cols)
+
+    @staticmethod
+    def batched(x: np.ndarray, weight: np.ndarray, n_classes: int, r: int) -> np.ndarray:
+        """!
+        @brief Все классы одним умножением X W (M x C*r).
+        @param x Нормированные отпечатки (N x M).
+        @param weight Матрица StackedSubspaces.weight().
+        @param n_classes Число классов C.
+        @param r Ранг.
+        @return Энергии (N x C).
+        """
+        coords = x @ weight                                  # N x C*r
+        return (coords * coords).reshape(x.shape[0], n_classes, r).sum(axis=2)
+
+
+class ProjectionCost:
+    """!
+    @brief Число операций и число шагов распознавания одного отпечатка.
+
+    @details Онлайн-путь: нормирование x (M квадратов, M-1 сложений, корень,
+    M делений) -> C*r скалярных произведений длины M (по M умножений и M-1
+    сложений) -> C*r квадратов координат и C*(r-1) сложений (энергии) ->
+    C-1 сравнений (выбор максимума).
+
+    Считаются три величины:
+    - work — сколько всего арифметических операций; столько шагов делает
+      один последовательный вычислитель;
+    - depth_by_class — длина критического пути, если каждая проекция
+      считается параллельно (умножения сразу, сумма деревом за ceil(log2 M)
+      шагов), но классы обрабатываются по очереди — так работает цикл по
+      классам на GPU;
+    - depth — длина критического пути при полном параллелизме: все C*r*M
+      умножений за один шаг, все суммы деревом. Это нижняя граница числа
+      шагов для любого числа ядер.
+    По теореме Брента время на P ядрах не больше work / P + depth шагов.
+    """
+
+    @staticmethod
+    def _log2(n: int) -> int:
+        """!
+        @brief Число уровней дерева при суммировании n слагаемых.
+        @param n Число слагаемых (>= 1).
+        @return ceil(log2 n).
+        """
+        return int(np.ceil(np.log2(max(1, n))))
+
+    @classmethod
+    def work(cls, m: int, r: int, n_classes: int) -> int:
+        """!
+        @brief Всего арифметических операций на один отпечаток.
+        @param m Размерность M.
+        @param r Ранг.
+        @param n_classes Число классов C.
+        @return Сумма операций нормирования, проекций, энергий и сравнений.
+        """
+        norm = m + (m - 1) + 1 + m
+        proj = n_classes * r * (2 * m - 1)
+        energy = n_classes * r + n_classes * (r - 1)
+        return norm + proj + energy + (n_classes - 1)
+
+    @classmethod
+    def multiplications(cls, m: int, r: int, n_classes: int) -> int:
+        """!
+        @brief Умножений (и делений) на один отпечаток.
+        @param m Размерность M.
+        @param r Ранг.
+        @param n_classes Число классов C.
+        @return 2M + C*r*M + C*r.
+        """
+        return 2 * m + n_classes * r * m + n_classes * r
+
+    @classmethod
+    def _norm_depth(cls, m: int) -> int:
+        """!
+        @brief Шагов нормирования при параллельном счёте.
+        @param m Размерность M.
+        @return Квадраты (1) + сумма деревом + корень (1) + деление (1).
+        """
+        return 1 + cls._log2(m) + 1 + 1
+
+    @classmethod
+    def _class_depth(cls, m: int, r: int) -> int:
+        """!
+        @brief Шагов на один класс, когда все его r проекций идут параллельно.
+        @param m Размерность M.
+        @param r Ранг.
+        @return Умножение (1) + сумма по M + квадрат (1) + сумма по r.
+        """
+        return 1 + cls._log2(m) + 1 + cls._log2(r)
+
+    @classmethod
+    def depth_by_class(cls, m: int, r: int, n_classes: int) -> int:
+        """!
+        @brief Критический путь, когда классы считаются по очереди.
+        @param m Размерность M.
+        @param r Ранг.
+        @param n_classes Число классов C.
+        @return Шагов на отпечаток (сравнения максимума идут по ходу цикла).
+        """
+        return cls._norm_depth(m) + n_classes * cls._class_depth(m, r) + (n_classes - 1)
+
+    @classmethod
+    def depth(cls, m: int, r: int, n_classes: int) -> int:
+        """!
+        @brief Критический путь при полном параллелизме по классам и координатам.
+        @param m Размерность M.
+        @param r Ранг.
+        @param n_classes Число классов C.
+        @return Шагов на отпечаток; от числа отпечатков не зависит.
+        """
+        return cls._norm_depth(m) + cls._class_depth(m, r) + cls._log2(n_classes)
+
+
+class TorchDevice:
+    """!
+    @brief Вычислительное устройство PyTorch: выбор, синхронизация, пересылка.
+
+    @details PyTorch подключается только здесь и только если установлен.
+    Устройство выбирается так: "auto" — CUDA (видеокарта NVIDIA), иначе
+    Apple MPS (видеоядро Mac на M1/M2/M3…), иначе CPU. Вызовы ядер на GPU
+    асинхронны: функция возвращается сразу, а считает видеокарта потом.
+    Поэтому перед засечкой и после неё вызывается synchronize() — она ждёт,
+    пока видеокарта закончит всё, что ей поручено.
+    """
+
+    def __init__(self, preferred: str = "auto"):
+        """!
+        @brief Подключает PyTorch и выбирает устройство.
+        @param preferred "auto", "cuda", "mps" или "cpu".
+        @exception ImportError Если PyTorch не установлен.
+        @exception RuntimeError Если запрошенного устройства нет.
+        """
+        import torch                                    # необязательная зависимость
+        ## @brief Модуль torch.
+        self.torch = torch
+        cuda = torch.cuda.is_available()
+        mps = getattr(torch.backends, "mps", None) is not None and torch.backends.mps.is_available()
+        kind = preferred
+        if kind == "auto":
+            kind = "cuda" if cuda else "mps" if mps else "cpu"
+        if (kind == "cuda" and not cuda) or (kind == "mps" and not mps):
+            raise RuntimeError(f"Устройство {kind} недоступно")
+        ## @brief Объект torch.device.
+        self.device = torch.device(kind)
+        ## @brief Вид устройства: "cuda", "mps" или "cpu".
+        self.kind = kind
+        ## @brief Тип чисел: на MPS нет float64, поэтому везде float32.
+        self.dtype = torch.float32
+
+    @staticmethod
+    def available() -> bool:
+        """!
+        @brief Установлен ли PyTorch.
+        @return True, если import torch проходит.
+        """
+        try:
+            import torch                                # noqa: F401
+            return True
+        except ImportError:
+            return False
+
+    @property
+    def is_gpu(self) -> bool:
+        """!
+        @brief Видеокарта это или процессор.
+        @return True для CUDA и MPS.
+        """
+        return self.kind != "cpu"
+
+    @property
+    def name(self) -> str:
+        """!
+        @brief Понятное имя устройства для отчёта.
+        @return Например "CUDA: NVIDIA GeForce RTX 3060" или "MPS: Apple GPU".
+        """
+        t = self.torch
+        if self.kind == "cuda":
+            return f"CUDA: {t.cuda.get_device_name(self.device)}"
+        if self.kind == "mps":
+            return "MPS: видеоядро Apple"
+        return f"CPU ({t.get_num_threads()} потоков PyTorch)"
+
+    @property
+    def short(self) -> str:
+        """!
+        @brief Короткое имя для подписей: "CUDA", "MPS" или "torch-CPU".
+        @return Строка.
+        """
+        return {"cuda": "CUDA", "mps": "MPS"}.get(self.kind, "torch-CPU")
+
+    def synchronize(self) -> None:
+        """!
+        @brief Ждёт завершения всех поставленных на устройство вычислений.
+        """
+        if self.kind == "cuda":
+            self.torch.cuda.synchronize(self.device)
+        elif self.kind == "mps":
+            self.torch.mps.synchronize()
+
+    def upload(self, a: np.ndarray, dtype=None):
+        """!
+        @brief Копирует массив numpy на устройство.
+        @param a Массив.
+        @details Тип приводится ещё на хосте: на Apple MPS тензоров float64
+        не бывает, поэтому на устройство уходит уже float32.
+        @param dtype Тип torch (по умолчанию self.dtype).
+        @return Тензор на устройстве.
+        """
+        t = self.torch.from_numpy(np.ascontiguousarray(a)).to(dtype=dtype or self.dtype)
+        return t.to(device=self.device)
+
+
+class TorchProjector:
+    """!
+    @brief Распознавание «максимум энергии проекции» на устройстве PyTorch.
+
+    @details Базисы и номера отобранных столбцов один раз копируются на
+    устройство в конструкторе. Отпечатки копируются отдельно (upload()).
+    Методы energies_*() и recognize() работают только с данными, которые уже
+    лежат на устройстве, поэтому их время — чистое время счёта без пересылки.
+
+    Три способа посчитать энергии (результат одинаковый):
+    - "classes" — цикл по 13 классам, на каждом шаге умножение Z B_k^T на
+      видеокарте; классы идут по очереди, параллельно только внутри класса;
+    - "gemm" — одно умножение Z W (N x M на M x C*r), квадрат, сумма по
+      группам r: все отпечатки, классы и координаты сразу; умножение делает
+      библиотека (cuBLAS / Metal Performance Shaders) блоками с общей памятью;
+    - "naive" — буквально «умножить вектор на матрицу и просуммировать»:
+      все произведения z_i[m] * B_k[j, m] создаются как отдельный массив
+      (N x C x r x M) и суммируются по M, частями, чтобы уместиться в память.
+    """
+
+    ## @brief Способы счёта и их подписи.
+    MODES = {"classes": "по классам", "gemm": "один GEMM", "naive": "поэлементно"}
+
+    ## @brief Предел элементов промежуточного массива способа "naive" (64 Мб float32).
+    NAIVE_CHUNK_ELEMENTS = 16 * 1024 * 1024
+
+    def __init__(self, device: TorchDevice, stacked: StackedSubspaces, columns: np.ndarray):
+        """!
+        @brief Копирует базисы и столбцы на устройство.
+        @param device Устройство.
+        @param stacked Сложенные базисы (C x r x M).
+        @param columns Номера отобранных WAP (длина M).
+        """
+        ## @brief Устройство.
+        self.dev = device
+        ## @brief Число классов C.
+        self.n_classes = stacked.n_classes
+        ## @brief Ранг r.
+        self.r = stacked.r
+        ## @brief Базисы на устройстве (C x r x M).
+        self.bases = device.upload(stacked.tensor)
+        ## @brief Широкая матрица на устройстве (M x C*r).
+        self.weight = device.upload(stacked.weight())
+        ## @brief Номера столбцов на устройстве.
+        self.columns = device.upload(np.asarray(columns), dtype=device.torch.long)
+
+    def upload(self, x_scaled: np.ndarray):
+        """!
+        @brief Копирует отпечатки ([0, 1], все 520 WAP) на устройство.
+        @param x_scaled Матрица (N x 520).
+        @return Тензор на устройстве.
+        """
+        return self.dev.upload(x_scaled)
+
+    def normalize(self, xd):
+        """!
+        @brief Выборка M столбцов и нормирование строк до длины 1 на устройстве.
+        @details Нулевые строки остаются нулевыми, как в RssiMath.normalize_energy().
+        @param xd Отпечатки на устройстве (N x 520).
+        @return Тензор (N x M).
+        """
+        t = self.dev.torch
+        z = xd.index_select(1, self.columns)
+        n = t.linalg.vector_norm(z, dim=1, keepdim=True)
+        return z / t.where(n == 0, t.ones_like(n), n)
+
+    def energies_classes(self, z):
+        """!
+        @brief Энергии: классы по очереди (C умножений матриц).
+        @param z Нормированные отпечатки на устройстве (N x M).
+        @return Тензор (N x C).
+        """
+        t = self.dev.torch
+        return t.stack([(z @ self.bases[k].T).square().sum(dim=1)
+                        for k in range(self.n_classes)], dim=1)
+
+    def energies_gemm(self, z):
+        """!
+        @brief Энергии: одно умножение на широкую матрицу W.
+        @param z Нормированные отпечатки на устройстве (N x M).
+        @return Тензор (N x C).
+        """
+        return (z @ self.weight).square().view(z.shape[0], self.n_classes, self.r).sum(dim=2)
+
+    def energies_naive(self, z):
+        """!
+        @brief Энергии: явные произведения z[m] * B[j, m] и сумма по m.
+        @details Промежуточный массив (n x C x r x M) строится для блоков по n
+        отпечатков так, чтобы в нём было не больше NAIVE_CHUNK_ELEMENTS чисел.
+        @param z Нормированные отпечатки на устройстве (N x M).
+        @return Тензор (N x C).
+        """
+        t = self.dev.torch
+        per_row = self.n_classes * self.r * z.shape[1]
+        step = max(1, self.NAIVE_CHUNK_ELEMENTS // per_row)
+        parts = []
+        for i in range(0, z.shape[0], step):
+            prod = z[i:i + step, None, None, :] * self.bases[None]     # n x C x r x M
+            parts.append(prod.sum(dim=3).square().sum(dim=2))
+        return t.cat(parts, dim=0)
+
+    def energies(self, z, mode: str):
+        """!
+        @brief Энергии выбранным способом.
+        @param z Нормированные отпечатки на устройстве.
+        @param mode Ключ MODES.
+        @return Тензор (N x C).
+        """
+        return {"classes": self.energies_classes, "gemm": self.energies_gemm,
+                "naive": self.energies_naive}[mode](z)
+
+    def recognize(self, xd, mode: str = "gemm", normalize: bool = True):
+        """!
+        @brief Онлайн-распознавание на устройстве: столбцы -> нормирование ->
+        энергии -> номер класса с максимумом.
+        @details Нормирование на ответ не влияет: у x / ||x|| энергия по
+        каждому классу делится на одно и то же ||x||^2, и максимум остаётся
+        у того же класса. Поэтому normalize=False даёт те же ответы на
+        меньшем числе операций (нулевой отпечаток в обоих случаях даёт
+        нули и класс с индексом 0).
+        @param xd Отпечатки на устройстве (N x 520).
+        @param mode Способ счёта энергий.
+        @param normalize Нормировать ли строки (False — только выборка столбцов).
+        @return Тензор индексов классов (N) на устройстве; метки — classes[индекс].
+        """
+        z = self.normalize(xd) if normalize else xd.index_select(1, self.columns)
+        return self.energies(z, mode).argmax(dim=1)
+
+    def download(self, idx) -> np.ndarray:
+        """!
+        @brief Копирует результат на хост.
+        @param idx Тензор индексов на устройстве.
+        @return Массив numpy.
+        """
+        return idx.cpu().numpy()
+
+    def kernel_launches(self, mode: str, n: int, m: int, normalize: bool = True) -> int:
+        """!
+        @brief Сколько операций (запусков ядер) ставит на устройство recognize().
+        @details Подсчёт по коду выше: нормирование — 6 операций (выборка
+        столбцов, норма, сравнение с нулём, единицы, выбор, деление), выбор
+        максимума — 1; энергии: "classes" — 3 на класс (умножение, квадрат,
+        сумма) и склейка, "gemm" — 3, "naive" — 4 на блок и склейка.
+        Представления (view, .T) ядер не запускают.
+        @param mode Способ счёта энергий.
+        @param n Число отпечатков в вызове.
+        @param m Размерность M.
+        @param normalize Нормирование включено (иначе — 1 операция выборки столбцов).
+        @return Число операций.
+        """
+        if mode == "classes":
+            core = 3 * self.n_classes + 1
+        elif mode == "gemm":
+            core = 3
+        else:
+            step = max(1, self.NAIVE_CHUNK_ELEMENTS // (self.n_classes * self.r * m))
+            core = 4 * int(np.ceil(n / step)) + 1
+        return (6 if normalize else 1) + core + 1

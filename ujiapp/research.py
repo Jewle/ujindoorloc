@@ -25,6 +25,9 @@
   базисов и онлайн-распознавание;
 - ApSelectionStudy — вся сетка M x r, лучшие ранги, допуски, диагностика;
 - PrototypeStudy — эталоны классов и распознавание по скалярному произведению;
+- ParallelRecognitionStudy — то же SVD-распознавание, но на все 13 классов
+  сразу: на CPU одним умножением и на видеокарте (PyTorch: CUDA / Apple MPS),
+  время счёта без пересылки и число шагов;
 - ExperimentRunner — эксперимент целиком, результат — ExperimentReport.
 
 Все формулы (SVD, проекции, критерий Фишера, метрики, число умножений) — в
@@ -39,8 +42,9 @@ import numpy as np
 
 from . import config
 from .data import RssiNormalizer, UjiDataset
-from .math_core import (ClassificationMetrics, FisherCriterion,
-                        PrototypeClassifier, SubspaceClassifier)
+from .math_core import (ClassificationMetrics, FisherCriterion, ProjectionCost,
+                        ProjectionKernels, PrototypeClassifier, StackedSubspaces,
+                        SubspaceClassifier, TorchDevice, TorchProjector)
 
 ## @brief Тип функции вывода строки отчёта.
 LogFn = Callable[[str], None]
@@ -62,6 +66,10 @@ class ExperimentConfig:
     timing_repeats: int = config.TIMING_REPEATS
     ## @brief Выполнять ли исследование эталонов (скалярное произведение).
     prototypes: bool = True
+    ## @brief Выполнять ли исследование параллельного распознавания (CPU/GPU).
+    parallel: bool = True
+    ## @brief Устройство PyTorch: "auto", "cuda", "mps" или "cpu".
+    device: str = field(default_factory=lambda: config.PARALLEL_DEVICE)
 
 
 @dataclass
@@ -552,6 +560,392 @@ class PrototypeStudy:
 
 
 @dataclass
+class ParallelTiming:
+    """!
+    @brief Замер одного способа распознавания при фиксированных M и r.
+    """
+    ## @brief Размерность и ранг.
+    m: int
+    r: int
+    ## @brief Ключ способа: cpu_classes, cpu_gemm, cpu_gemm32, cpu_single,
+    ## gpu_classes, gpu_gemm, gpu_gemm_raw, gpu_naive, gpu_single.
+    key: str
+    ## @brief Подпись способа.
+    label: str
+    ## @brief Где считалось: "CPU f64", "CPU f32", "CUDA", "MPS", "torch-CPU".
+    device: str
+    ## @brief Медиана времени распознавания всей валидации, с (для способов
+    ## «по одному» — время на отпечаток, умноженное на их число).
+    time: float
+    ## @brief Время на один отпечаток, с.
+    per_fp: float
+    ## @brief Доля ответов, совпавших с последовательным CPU (float64).
+    agree: float
+    ## @brief Доля ответов, верных с точки зрения алгоритма: энергия выбранного
+    ## класса равна максимальной с точностью TIE_EPS (ничьи не считаются ошибкой).
+    agree_tie: float
+    ## @brief Точность по классу.
+    acc: float
+    ## @brief Операций (запусков ядер) на устройстве за вызов; 0 — CPU.
+    kernels: int = 0
+
+
+@dataclass
+class ParallelCostRow:
+    """!
+    @brief Число операций и шагов на один отпечаток при данных M и r.
+    """
+    m: int
+    r: int
+    ## @brief Всего арифметических операций (шаги одного вычислителя).
+    work: int
+    ## @brief Из них умножений и делений.
+    mults: int
+    ## @brief Критический путь, классы по очереди.
+    depth_by_class: int
+    ## @brief Критический путь при полном параллелизме.
+    depth: int
+
+
+@dataclass
+class ParallelResult:
+    """!
+    @brief Результаты исследования параллельного распознавания.
+    """
+    ## @brief Имя устройства PyTorch или None, если PyTorch не установлен.
+    device_name: Optional[str]
+    ## @brief Короткое имя устройства ("CUDA", "MPS", "torch-CPU") или "".
+    device_short: str
+    ## @brief Видеокарта ли это.
+    is_gpu: bool
+    ## @brief Число отпечатков валидации.
+    n_val: int
+    ## @brief Сколько отпечатков распознавалось по одному.
+    n_single: int
+    ## @brief Все замеры.
+    rows: List[ParallelTiming]
+    ## @brief Число операций и шагов для каждого M.
+    costs: Dict[int, ParallelCostRow]
+    ## @brief Пересылка для каждого M: (отпечатки на устройство, базисы,
+    ## ответы обратно), с.
+    transfers: Dict[int, Tuple[float, float, float]]
+    ## @brief Отпечатков с ничьей (два класса и больше с максимальной энергией)
+    ## для каждого M.
+    ties: Dict[int, int] = field(default_factory=dict)
+
+    def by_key(self, key: str) -> List[ParallelTiming]:
+        """!
+        @brief Замеры одного способа по возрастанию M.
+        @param key Ключ способа.
+        @return Список ParallelTiming.
+        """
+        return sorted((row for row in self.rows if row.key == key), key=lambda row: row.m)
+
+    def keys(self) -> List[str]:
+        """!
+        @brief Ключи способов в порядке первого появления.
+        @return Список ключей.
+        """
+        out: List[str] = []
+        for row in self.rows:
+            if row.key not in out:
+                out.append(row.key)
+        return out
+
+
+class ParallelRecognitionStudy:
+    """!
+    @brief Исследование: распознавание сразу по всем 13 классам на CPU и GPU.
+
+    @details Для каждой M берётся лучший ранг r из сетки ApSelectionStudy,
+    базисы классов складываются в StackedSubspaces, и одна и та же задача
+    (столбцы -> нормирование -> энергии проекции на 13 подпространств ->
+    максимум) решается разными способами:
+    - CPU, numpy float64, по классам — как сейчас (эталон для сравнения);
+    - CPU, numpy, один GEMM на все классы (float64 и float32);
+    - CPU, по одному отпечатку (задержка онлайн-ответа);
+    - на устройстве PyTorch (CUDA / MPS): по классам, один GEMM, один GEMM
+      без нормирования (на ответ оно не влияет), поэлементно и по одному
+      отпечатку.
+    Время на устройстве — только счёт: отпечатки и базисы скопированы на
+    устройство заранее, перед засечкой и после неё вызывается synchronize(),
+    первые вызовы (прогрев) не засчитываются. Пересылка замеряется отдельно.
+    Для каждого способа проверяется, что ответы совпадают с эталонным.
+    """
+
+    ## @brief Подписи способов в порядке показа.
+    LABELS = {
+        "cpu_classes": "по классам (как сейчас)",
+        "cpu_gemm": "один GEMM, float64",
+        "cpu_gemm32": "один GEMM, float32",
+        "cpu_single": "по 1 отпечатку, GEMM",
+        "gpu_classes": "по классам",
+        "gpu_gemm": "один GEMM",
+        "gpu_gemm_raw": "один GEMM, без нормир.",
+        "gpu_naive": "поэлементно",
+        "gpu_single": "по 1 отпечатку, GEMM",
+    }
+
+    ## @brief Энергии, отличающиеся меньше чем на это, считаются равными (ничья).
+    TIE_EPS = 1e-6
+
+    def __init__(self, normalizer: RssiNormalizer, log: LogFn):
+        """!
+        @brief Создаёт исследование.
+        @param normalizer Нормализатор RSSI.
+        @param log Вывод строк отчёта.
+        """
+        self.norm = normalizer
+        self.log = log
+
+    def _device(self, preferred: str) -> Optional[TorchDevice]:
+        """!
+        @brief Подключает PyTorch; при неудаче пишет причину в отчёт.
+        @param preferred Желаемое устройство.
+        @return TorchDevice или None.
+        """
+        if not TorchDevice.available():
+            self.log("PyTorch не установлен — GPU-часть пропущена "
+                     "(установка: pip install torch).")
+            return None
+        try:
+            return TorchDevice(preferred)
+        except RuntimeError as exc:
+            self.log(f"{exc}; используется автоматический выбор.")
+            return TorchDevice("auto")
+
+    def _timed(self, func: Callable[[], object], repeats: int,
+               sync: Callable[[], None] = lambda: None) -> Tuple[object, float]:
+        """!
+        @brief Медиана времени с прогревом и синхронизацией устройства.
+        @param func Функция без аргументов.
+        @param repeats Повторов замера.
+        @param sync Ожидание устройства (для CPU ничего не делает).
+        @return (результат, медиана времени, с).
+        """
+        for _ in range(config.PARALLEL_WARMUP):
+            func()
+        sync()
+
+        def call():
+            out = func()
+            sync()
+            return out
+        return median_time(call, repeats)
+
+    def run(self, xtr_scaled, ytr, xva_scaled, yva, selection: ApSelectionResult,
+            cfg: ExperimentConfig) -> ParallelResult:
+        """!
+        @brief Выполняет все замеры и печатает отчёт.
+        @param xtr_scaled Train в [0, 1].
+        @param ytr Метки train.
+        @param xva_scaled Валидация в [0, 1].
+        @param yva Метки валидации.
+        @param selection Результат ApSelectionStudy (столбцы и лучшие r).
+        @param cfg Параметры.
+        @return ParallelResult.
+        """
+        self.log("\n" + RULE)
+        self.log("Параллельное распознавание: все классы сразу, CPU и GPU")
+        self.log(RULE)
+        dev = self._device(cfg.device)
+        if dev is not None:
+            self.log(f"Устройство PyTorch: {dev.name}, PyTorch {dev.torch.__version__}, "
+                     f"числа float32")
+            if not dev.is_gpu:
+                self.log("Видеокарта (CUDA или Apple MPS) не найдена: «GPU»-способы "
+                         "посчитаны PyTorch на процессоре.")
+        n_val = xva_scaled.shape[0]
+        n_single = min(config.PARALLEL_SINGLE, n_val)
+        repeats = max(1, cfg.timing_repeats)
+        self.log(f"Время — медиана {repeats} повторов после {config.PARALLEL_WARMUP} "
+                 f"прогревочных, только счёт:\nданные уже на устройстве, пересылка туда и "
+                 f"обратно не входит (показана отдельно).\n«по 1 отпечатку» — "
+                 f"{n_single} отпечатков по одному, время на отпечаток x {n_val}.")
+
+        rows: List[ParallelTiming] = []
+        costs: Dict[int, ParallelCostRow] = {}
+        transfers: Dict[int, Tuple[float, float, float]] = {}
+        ties: Dict[int, int] = {}
+        for m in sorted(selection.best_by_m):
+            r = selection.best_by_m[m].r
+            model = ApSelectionModel(selection.columns_by_m[m], self.norm)
+            model.fit(xtr_scaled, ytr, r)
+            stacked = StackedSubspaces(model.classifier, r)
+            n_cls = stacked.n_classes
+            costs[m] = ParallelCostRow(m, r, ProjectionCost.work(m, r, n_cls),
+                                       ProjectionCost.multiplications(m, r, n_cls),
+                                       ProjectionCost.depth_by_class(m, r, n_cls),
+                                       ProjectionCost.depth(m, r, n_cls))
+            here = self._cpu_rows(model, stacked, xva_scaled, yva, repeats, n_single)
+            base = here[0][1]
+            # Энергии эталонного способа: по ним видно, где у отпечатка ничья.
+            energy = ProjectionKernels.sequential(
+                self.norm.normalize_rows(xva_scaled[:, model.columns]), stacked)
+            top = energy.max(axis=1)
+            near = energy >= (top - self.TIE_EPS)[:, None]
+            ties[m] = int((near.sum(axis=1) > 1).sum())
+            if dev is not None:
+                try:
+                    gpu, transfers[m] = self._gpu_rows(dev, model, stacked, xva_scaled,
+                                                       repeats, n_single)
+                    here += gpu
+                except Exception as exc:                  # сбой устройства не валит отчёт
+                    self.log(f"M = {m}: ошибка на устройстве {dev.short}: {exc}")
+            for key, pred, t, per_fp, device, kernels in here:
+                idx = np.searchsorted(stacked.classes, pred)
+                rows.append(ParallelTiming(m, r, key, self.LABELS[key], device, t, per_fp,
+                                           float((pred == base).mean()),
+                                           float(near[np.arange(n_val), idx].mean()),
+                                           ClassificationMetrics.accuracy(pred, yva), kernels))
+            self._print_m(m, r, [row for row in rows if row.m == m], costs[m],
+                          transfers.get(m), dev, n_val, ties[m])
+        result = ParallelResult(dev.name if dev else None, dev.short if dev else "",
+                                bool(dev and dev.is_gpu), n_val, n_single, rows, costs,
+                                transfers, ties)
+        self._summary(result)
+        return result
+
+    def _cpu_rows(self, model: ApSelectionModel, stacked: StackedSubspaces,
+                  xva_scaled: np.ndarray, yva, repeats: int, n_single: int) -> list:
+        """!
+        @brief Способы на процессоре (numpy).
+        @param model Обученная модель при данной M.
+        @param stacked Сложенные базисы.
+        @param xva_scaled Валидация в [0, 1].
+        @param yva Метки (не используются, оставлены для единообразия).
+        @param repeats Повторов замера.
+        @param n_single Отпечатков для замера «по одному».
+        @return Список (ключ, ответы, время, время на отпечаток, устройство, ядер).
+        """
+        n = xva_scaled.shape[0]
+        cols, r, classes = model.columns, stacked.r, stacked.classes
+        w64 = stacked.weight()
+        w32 = w64.astype(np.float32)
+        x32 = xva_scaled.astype(np.float32)
+
+        def gemm(x, w):
+            z = self.norm.normalize_rows(x[:, cols])
+            return classes[ProjectionKernels.batched(z, w, stacked.n_classes, r).argmax(axis=1)]
+
+        def single():
+            return np.concatenate([gemm(xva_scaled[i:i + 1], w64) for i in range(n_single)])
+
+        out = []
+        pred, t = self._timed(lambda: model.recognize(xva_scaled, r), repeats)
+        out.append(("cpu_classes", pred, t, t / n, "CPU f64", 0))
+        pred, t = self._timed(lambda: gemm(xva_scaled, w64), repeats)
+        out.append(("cpu_gemm", pred, t, t / n, "CPU f64", 0))
+        pred, t = self._timed(lambda: gemm(x32, w32), repeats)
+        out.append(("cpu_gemm32", pred, t, t / n, "CPU f32", 0))
+        pred, t = self._timed(single, repeats)
+        full = np.concatenate([pred, gemm(xva_scaled[n_single:], w64)])
+        out.append(("cpu_single", full, t / n_single * n, t / n_single, "CPU f64", 0))
+        return out
+
+    def _gpu_rows(self, dev: TorchDevice, model: ApSelectionModel,
+                  stacked: StackedSubspaces, xva_scaled: np.ndarray, repeats: int,
+                  n_single: int):
+        """!
+        @brief Способы на устройстве PyTorch.
+        @param dev Устройство.
+        @param model Обученная модель при данной M.
+        @param stacked Сложенные базисы.
+        @param xva_scaled Валидация в [0, 1].
+        @param repeats Повторов замера.
+        @param n_single Отпечатков для замера «по одному».
+        @return (список как у _cpu_rows, (пересылка отпечатков, базисов, ответов), с).
+        """
+        n, m = xva_scaled.shape[0], stacked.dim
+        classes = stacked.classes
+        proj, t_bases = median_time(lambda: (TorchProjector(dev, stacked, model.columns),
+                                             dev.synchronize())[0], repeats)
+        xd, t_up = median_time(lambda: (proj.upload(xva_scaled), dev.synchronize())[0], repeats)
+        idx = proj.recognize(xd)
+        dev.synchronize()
+        _, t_down = median_time(lambda: proj.download(idx), repeats)
+
+        out = []
+        for key, mode, norm in (("gpu_classes", "classes", True), ("gpu_gemm", "gemm", True),
+                                ("gpu_gemm_raw", "gemm", False), ("gpu_naive", "naive", True)):
+            idx, t = self._timed(lambda: proj.recognize(xd, mode, norm), repeats,
+                                 dev.synchronize)
+            out.append((key, classes[proj.download(idx)], t, t / n, dev.short,
+                        proj.kernel_launches(mode, n, m, norm)))
+
+        def single():
+            res = []
+            for i in range(n_single):
+                res.append(proj.recognize(xd[i:i + 1]))
+                dev.synchronize()                      # ответ нужен до следующего отпечатка
+            return res
+        res, t = self._timed(single, repeats)
+        head = np.concatenate([proj.download(a) for a in res])
+        tail = proj.download(proj.recognize(xd[n_single:]))
+        out.append(("gpu_single", classes[np.concatenate([head, tail])], t / n_single * n,
+                    t / n_single, dev.short, proj.kernel_launches("gemm", 1, m)))
+        return out, (t_up, t_bases, t_down)
+
+    def _print_m(self, m: int, r: int, rows: List[ParallelTiming], cost: ParallelCostRow,
+                 transfer: Optional[Tuple[float, float, float]], dev: Optional[TorchDevice],
+                 n_val: int, ties: int) -> None:
+        """!
+        @brief Таблица замеров при одной M.
+        @param m Размерность.
+        @param r Ранг.
+        @param rows Замеры при этой M.
+        @param cost Число операций и шагов.
+        @param transfer Времена пересылки или None.
+        @param dev Устройство или None.
+        @param n_val Число отпечатков.
+        @param ties Отпечатков с ничьей.
+        """
+        base = rows[0].time
+        self.log(f"\nM = {m}, r = {r} (лучший r для этой M), {n_val} отпечатков")
+        self.log("  способ                    устройство  время, мс  на 1 отп., мкс  "
+                 "ускорение  ядер  тот же ответ  верно*  точность")
+        for row in rows:
+            kern = f"{row.kernels:4d}" if row.kernels else "   —"
+            self.log(f"  {row.label:<25s} {row.device:<10s} {row.time * 1000:10.3f}  "
+                     f"{row.per_fp * 1e6:14.2f}  {base / row.time:8.2f}x  {kern}  "
+                     f"{row.agree * 100:11.2f}%  {row.agree_tie * 100:6.2f}%  "
+                     f"{row.acc * 100:7.2f}%")
+        self.log(f"  * выбран класс с максимальной энергией (ничьи в пределах "
+                 f"{self.TIE_EPS:g} — не ошибка); ничьих: {ties} из {n_val}")
+        if transfer is not None:
+            up, bases, down = transfer
+            self.log(f"  пересылка на {dev.short}: отпечатки {up * 1000:.3f} мс, базисы "
+                     f"{bases * 1000:.3f} мс; ответы обратно {down * 1000:.3f} мс")
+        self.log(f"  на 1 отпечаток: операций {cost.work}, из них умножений {cost.mults}; "
+                 f"шагов при параллельном счёте: классы по очереди {cost.depth_by_class}, "
+                 f"все сразу {cost.depth}")
+
+    def _summary(self, res: ParallelResult) -> None:
+        """!
+        @brief Сводка: лучшее время каждого семейства способов по M.
+        @param res Результаты.
+        """
+        self.log("\nСводка, время распознавания всей валидации, мс (ускорение к «по классам» CPU)")
+        keys = [k for k in ("cpu_classes", "cpu_gemm", "gpu_classes", "gpu_gemm")
+                if res.by_key(k)]
+        head = "    M   r"
+        for k in keys:
+            dev = "CPU" if k.startswith("cpu") else res.device_short
+            head += f"  {dev + ' ' + self.LABELS[k].split(' (')[0]:>24s}"
+        self.log(head)
+        for m in sorted(res.costs):
+            line = f"  {m:3d}  {res.costs[m].r:2d}"
+            base = next(row.time for row in res.rows if row.m == m and row.key == "cpu_classes")
+            for k in keys:
+                row = next((row for row in res.rows if row.m == m and row.key == k), None)
+                line += f"  {'—':>24s}" if row is None else \
+                    f"  {row.time * 1000:13.3f} ({base / row.time:6.2f}x)"
+            self.log(line)
+        if res.device_name is not None and not res.is_gpu:
+            self.log("Внимание: видеокарта не найдена, «GPU»-столбцы посчитаны на CPU.")
+
+
+@dataclass
 class ExperimentReport:
     """!
     @brief Всё, что даёт эксперимент.
@@ -560,6 +954,8 @@ class ExperimentReport:
     selection: Optional[ApSelectionResult] = None
     ## @brief Результаты по эталонам (None, если отключено).
     prototypes: Optional[PrototypeResult] = None
+    ## @brief Параллельное распознавание CPU/GPU (None, если отключено).
+    parallel: Optional[ParallelResult] = None
     ## @brief Полное время, с.
     total_time: float = 0.0
     ## @brief Весь текст отчёта.
@@ -568,7 +964,8 @@ class ExperimentReport:
 
 class ExperimentRunner:
     """!
-    @brief Весь эксперимент: отбор WAP по Фишеру x ранг SVD, затем эталоны.
+    @brief Весь эксперимент: отбор WAP по Фишеру x ранг SVD, затем эталоны,
+    затем параллельное распознавание на CPU и GPU.
 
     @details Каждая строка отчёта передаётся в log сразу, поэтому окно может
     показывать прогресс.
@@ -633,6 +1030,10 @@ class ExperimentRunner:
             full = rep.selection.full
             self.log(f"  Δ accuracy (скалярное - полная матрица SVD, r={full.r}): "
                      f"{(pr.dot.accuracy - full.acc) * 100:+.2f} п.п.")
+
+        if self.cfg.parallel:
+            rep.parallel = ParallelRecognitionStudy(self.norm, self.log).run(
+                xtr_scaled, ytr, xva_scaled, yva, rep.selection, self.cfg)
 
         rep.total_time = perf_counter() - total_t0
         self.log(f"\nОбщее время выполнения: {rep.total_time:.2f} с")

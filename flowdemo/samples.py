@@ -36,7 +36,7 @@ from ujiapp.prototype import ClassPrototypeBuilder
 from ujiapp.research import ExperimentConfig, ExperimentRunner, parse_int_list
 
 ## @brief Версия формата кэша (менять при изменении расчёта).
-CACHE_VERSION = 3
+CACHE_VERSION = 4
 
 
 class Examples:
@@ -253,7 +253,8 @@ def run_research(train: UjiDataset, val: UjiDataset, demo: bool,
     @param progress Сообщения о ходе работы.
     @return (ExperimentConfig, ExperimentReport).
     """
-    cfg = ExperimentConfig(timing_repeats=1)
+    # Параллельное распознавание (CPU/GPU) в презентацию не входит.
+    cfg = ExperimentConfig(timing_repeats=1, parallel=False)
     key = (CACHE_VERSION, _file_key(train.path), _file_key(val.path), tuple(cfg.m_grid),
            tuple(cfg.ranks))
     path = _cache_path()

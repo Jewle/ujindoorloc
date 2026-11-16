@@ -17,7 +17,7 @@ class ResearchView(View):
 
     @details
     - верхняя панель: размерности M, ранги r, число повторов замера
-      времени, флажок «эталоны», кнопка «Запустить», справа — сохранение
+      времени, флажки «эталоны» и «GPU», кнопка «Запустить», справа — сохранение
       отчёта и PNG всех графиков;
     - вторая панель: путь к валидационной выборке и кнопка выбора файла;
     - слева — текстовый отчёт моноширинным шрифтом (как вывод скрипта в
@@ -54,6 +54,9 @@ class ResearchView(View):
         ## @brief Флажок исследования эталонов.
         self.proto_on = tk.BooleanVar(value=True)
         self.add_checkbutton(bar, "эталоны", self.proto_on, padx=(0, 10))
+        ## @brief Флажок исследования параллельного распознавания (CPU/GPU).
+        self.parallel_on = tk.BooleanVar(value=True)
+        self.add_checkbutton(bar, "GPU", self.parallel_on, padx=(0, 10))
         ## @brief Кнопка запуска.
         self.btn_run = self.add_button(bar, "Запустить", None, padx=4)
         ## @brief Сохранение PNG.

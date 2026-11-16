@@ -13,6 +13,11 @@ uji_svd_ap_selection.py без проверки по USERID плюс разде�
 @code
 python3 main.py --cli
 @endcode
+Устройство для параллельного распознавания (по умолчанию auto: CUDA, затем
+Apple MPS, затем CPU):
+@code
+python3 main.py --cli --device mps
+@endcode
 Данные: ./data/trainingData.csv и ./data/ValidationData.csv относительно
 текущего каталога или каталога с main.py (см. ujiapp/config.py).
 """
@@ -61,7 +66,11 @@ def main(argv=None) -> None:
     p.add_argument("--cli", action="store_true", help="исследование в консоли, без окон")
     p.add_argument("--train", default=config.CSV_PATH, help="путь к trainingData.csv")
     p.add_argument("--val", default=config.VAL_CSV_PATH, help="путь к ValidationData.csv")
+    p.add_argument("--device", default=config.PARALLEL_DEVICE,
+                   choices=["auto", "cuda", "mps", "cpu"],
+                   help="устройство PyTorch для параллельного распознавания")
     args = p.parse_args(argv)
+    config.PARALLEL_DEVICE = args.device
     try:
         if args.cli:
             run_cli(args.train, args.val)
