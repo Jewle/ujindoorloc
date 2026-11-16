@@ -1,0 +1,81 @@
+# Сборка UJIApp под Windows (PyTorch только для CPU) в GitHub Actions.
+# Запуск вручную: вкладка Actions → «Сборка UJIApp под Windows (CPU)» → Run workflow.
+# Результат: артефакт UJIApp-windows-cpu (zip) внизу страницы запуска.
+# Распакуйте его, положите рядом с UJIApp.exe папку data с trainingData.csv
+# и ValidationData.csv и запустите UJIApp.exe.
+
+name: Сборка UJIApp под Windows (CPU)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      PYTHONUTF8: "1"
+      PIP_DISABLE_PIP_VERSION_CHECK: "1"
+
+    steps:
+      - name: Получить код
+        uses: actions/checkout@v4
+
+      - name: Установить Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-windows.txt
+
+      - name: Установить зависимости
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-windows.txt
+
+      - name: Проверить PyTorch (должен быть CPU)
+        run: python -c "import torch; print('torch', torch.__version__, 'CUDA:', torch.cuda.is_available())"
+
+      - name: Собрать PyInstaller
+        run: pyinstaller --noconfirm --clean UJIApp.spec
+
+      - name: Проверить собранную программу на синтетических данных
+        shell: pwsh
+        run: |
+          # Программа пишет в UTF-8 (utf8_mode в UJIApp.spec); так же и читаем.
+          [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new()
+          $td = Join-Path $env:RUNNER_TEMP "testdata"
+          python build_tools/make_test_data.py $td
+          $log = Join-Path $env:RUNNER_TEMP "cli.txt"
+          & .\dist\UJIApp\UJIApp_console.exe --cli --device cpu `
+              --train (Join-Path $td "trainingData.csv") `
+              --val (Join-Path $td "ValidationData.csv") *> $log
+          $code = $LASTEXITCODE
+          Get-Content $log -Encoding utf8 | Select-Object -Last 40
+          if ($code -ne 0) { throw "UJIApp_console.exe завершилась с кодом $code" }
+          if (-not (Select-String -Path $log -Pattern "Устройство PyTorch" -SimpleMatch -Quiet)) {
+            throw "PyTorch не попал в сборку или не запустился (нет строки «Устройство PyTorch» в выводе)"
+          }
+          # FlowPresentation.exe оконная (без консоли): проверяем только, что она
+          # собирает все 26 сцен на демо-данных и выходит с кодом 0.
+          $p = Start-Process .\dist\UJIApp\FlowPresentation.exe -ArgumentList "--demo","--list" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "FlowPresentation.exe завершилась с кодом $($p.ExitCode)" }
+          "FlowPresentation.exe: OK"
+
+      - name: Размер сборки
+        shell: pwsh
+        run: |
+          $mb = (Get-ChildItem dist\UJIApp -Recurse -File | Measure-Object Length -Sum).Sum / 1MB
+          "Папка dist\UJIApp: {0:N0} МБ" -f $mb
+          Get-ChildItem dist\UJIApp\_internal -Directory |
+            ForEach-Object { [pscustomobject]@{ Папка = $_.Name; МБ = [math]::Round(((Get-ChildItem $_.FullName -Recurse -File | Measure-Object Length -Sum).Sum / 1MB), 1) } } |
+            Sort-Object МБ -Descending | Select-Object -First 10 | Format-Table -AutoSize
+
+      - name: Выложить результат
+        uses: actions/upload-artifact@v4
+        with:
+          name: UJIApp-windows-cpu
+          path: dist/UJIApp
+          retention-days: 3
+          compression-level: 6
+          if-no-files-found: error

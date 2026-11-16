@@ -289,7 +289,8 @@ class UjiDataLoader:
     @brief Поиск и чтение CSV-файлов UJIndoorLoc.
 
     @details Путь ищется сначала относительно текущего каталога, затем
-    относительно каталога программы (где лежит main.py). Регистр имени файла
+    относительно каталога программы (где лежит main.py; в собранном exe —
+    где лежит exe). Регистр имени файла
     не учитывается: trainingData.csv и TrainingData.csv считаются одним файлом
     (на Linux это важно, на macOS файловая система и так не различает регистр).
     """
@@ -298,11 +299,11 @@ class UjiDataLoader:
         """!
         @brief Создаёт загрузчик.
         @param base_dirs Каталоги для поиска относительных путей. По умолчанию
-        текущий каталог и каталог над пакетом ujiapp.
+        текущий каталог и каталог программы (в собранном exe — каталог exe
+        первым), см. config.data_base_dirs().
         """
         if base_dirs is None:
-            app_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-            base_dirs = [os.getcwd(), app_dir]
+            base_dirs = config.data_base_dirs()
         ## @brief Каталоги поиска.
         self.base_dirs = list(base_dirs)
 

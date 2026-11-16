@@ -365,12 +365,7 @@ def prepare(train_path: str = config.CSV_PATH, val_path: str = config.VAL_CSV_PA
     @return Examples.
     """
     ex = Examples()
-    app_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    try:
-        base_dirs = [os.getcwd(), app_dir]
-    except OSError:                       # текущая папка могла исчезнуть
-        base_dirs = [app_dir]
-    loader = UjiDataLoader(base_dirs)
+    loader = UjiDataLoader(config.data_base_dirs())
     demo = force_demo
     train = val = None
     if not demo:

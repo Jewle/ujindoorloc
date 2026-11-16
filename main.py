@@ -19,7 +19,8 @@ Apple MPS, затем CPU):
 python3 main.py --cli --device mps
 @endcode
 Данные: ./data/trainingData.csv и ./data/ValidationData.csv относительно
-текущего каталога или каталога с main.py (см. ujiapp/config.py).
+текущего каталога или каталога с main.py (см. ujiapp/config.py). В собранной
+под Windows программе папка data ищется рядом с UJIApp.exe.
 """
 
 import argparse
@@ -57,6 +58,24 @@ def run_cli(train_path: str, val_path: str) -> None:
     ExperimentRunner(loader.load(train_path), loader.load(val_path)).run()
 
 
+def show_error(text: str) -> None:
+    """!
+    @brief Показывает ошибку в окне сообщения.
+    @details Нужна собранной оконной программе: у неё нет консоли, и текст
+    sys.exit() никто бы не увидел.
+    @param text Текст ошибки.
+    """
+    try:
+        import tkinter as tk
+        from tkinter import messagebox
+        root = tk.Tk()
+        root.withdraw()
+        messagebox.showerror("UJIApp", text)
+        root.destroy()
+    except Exception:                     # нет Tk — остаётся только выход с текстом
+        pass
+
+
 def main(argv=None) -> None:
     """!
     @brief Разбор аргументов командной строки и запуск.
@@ -77,6 +96,9 @@ def main(argv=None) -> None:
         else:
             run_gui(args.train)
     except FileNotFoundError as exc:
+        if config.is_frozen() and not args.cli:
+            show_error(f"{exc}\n\nПапка data ищется здесь:\n{config.app_dir()}")
+            sys.exit(1)
         sys.exit(str(exc))
 
 

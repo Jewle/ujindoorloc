@@ -10,11 +10,58 @@ floor_point_viewer.py и uji_svd_ap_selection.py, собраны здесь.
 визуал и результаты не меняются.
 """
 
+import os
+import sys
+
 # ----------------------------- данные ------------------------------------
+
+
+def is_frozen() -> bool:
+    """!
+    @brief Запущена ли программа как собранный exe (PyInstaller).
+    @return True для собранной программы, False при запуске из исходников.
+    """
+    return bool(getattr(sys, "frozen", False))
+
+
+def app_dir() -> str:
+    """!
+    @brief Каталог программы, рядом с которым ищется папка data.
+    @details Из исходников это каталог с main.py (над пакетом ujiapp).
+    В собранном exe это каталог самого exe, а не временная или служебная
+    папка PyInstaller (_internal), поэтому data/ кладётся рядом с UJIApp.exe.
+    @return Абсолютный путь к каталогу.
+    """
+    if is_frozen():
+        return os.path.dirname(os.path.abspath(sys.executable))
+    return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def data_base_dirs() -> list:
+    """!
+    @brief Каталоги, относительно которых ищутся пути к CSV.
+    @details Из исходников: сначала текущий каталог, затем каталог программы
+    (как было всегда). В собранном exe: сначала каталог exe, затем текущий,
+    потому что при двойном щелчке или запуске через ярлык текущий каталог
+    бывает любым.
+    @return Список каталогов без повторов.
+    """
+    try:
+        cwd = os.getcwd()
+    except OSError:                       # текущая папка могла исчезнуть
+        cwd = None
+    order = [app_dir(), cwd] if is_frozen() else [cwd, app_dir()]
+    out = []
+    for d in order:
+        if d and d not in out:
+            out.append(d)
+    return out
+
 
 ## @brief Путь к обучающей выборке (SPACEID осмыслен только для training).
 ## @details Если файл не найден относительно текущего каталога, загрузчик
-## ищет его ещё и рядом с main.py, а регистр букв в имени не учитывает.
+## ищет его ещё и рядом с main.py (в собранном exe — сначала рядом с exe),
+## а регистр букв в имени не учитывает. См. data_base_dirs().
 CSV_PATH = "./data/trainingData.csv"
 
 ## @brief Путь к валидационной выборке (нужна только окну исследования).

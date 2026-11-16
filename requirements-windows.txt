@@ -1,0 +1,10 @@
+# Зависимости сборки UJIApp под Windows (вариант для CPU).
+# На Windows обычный пакет torch с PyPI уже собран только для CPU (без CUDA),
+# поэтому отдельный индекс PyTorch не нужен.
+# Версии зафиксированы, чтобы сборка в GitHub Actions была повторяемой.
+numpy==2.1.3
+pandas==2.2.3
+matplotlib==3.9.2
+torch==2.5.1
+pyinstaller==6.11.1
+pyinstaller-hooks-contrib==2024.10
