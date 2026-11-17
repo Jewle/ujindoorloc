@@ -12,6 +12,7 @@
 from typing import Callable, Dict
 
 import matplotlib
+import matplotlib.ticker
 import numpy as np
 from matplotlib.figure import Figure
 from matplotlib.patches import Rectangle
@@ -25,8 +26,8 @@ class ResearchPlotter:
     """
 
     ## @brief Названия вкладок в порядке показа.
-    TITLES = ["Точность от r", "Лучшая от M", "Сетка M x r", "Время", "Фишер",
-              "Допуск", "Диагностика", "Эталоны", "Все эталоны", "GPU", "Шаги"]
+    TITLES = ["Точность", "Сколько WAP", "Таблица M и r", "Время", "Фишер",
+              "Эталоны", "Все эталоны", "GPU", "Шаги"]
 
     def plots(self) -> Dict[str, Callable[[Figure, ExperimentReport], None]]:
         """!
@@ -34,7 +35,7 @@ class ResearchPlotter:
         @return Словарь в порядке TITLES.
         """
         funcs = [self.accuracy_vs_rank, self.best_vs_m, self.grid, self.cost_vs_m,
-                 self.fisher_scores, self.tolerance, self.degeneracy,
+                 self.fisher_scores,
                  self.prototype_accuracy, self.prototype_vectors,
                  self.parallel_time, self.parallel_steps]
         return dict(zip(self.TITLES, funcs))
@@ -53,7 +54,7 @@ class ResearchPlotter:
     # ------------------- отбор точек доступа ------------------------------
     def accuracy_vs_rank(self, fig: Figure, report: ExperimentReport) -> None:
         """!
-        @brief Точность от ранга r, по линии на каждую размерность M.
+        @brief Точность от r, по линии на каждую размерность M.
         @details Цвет линии — от светлого (малая M) к тёмному (большая M),
         полная матрица M = 520 — чёрная жирная линия.
         @param fig Фигура.
@@ -75,18 +76,20 @@ class ResearchPlotter:
                 kw = dict(color=cmap(0.15 + 0.8 * reduced.index(m) / max(1, len(reduced) - 1)),
                           linewidth=1.5, marker=".")
             ax.plot([r.r for r in rows], [r.acc * 100 for r in rows], label=f"M = {m}", **kw)
-        ax.set_xlabel("Ранг r (векторов в базисе класса)")
-        ax.set_ylabel("Точность классификации, %")
-        ax.set_title("Точность распознавания от ранга при разных M")
+        ax.set_xticks(sel.ranks)
+        ax.set_xlabel("r")
+        ax.set_ylabel("Точность, %")
+        ax.set_title("Точность при разных r и M")
         ax.grid(True, alpha=0.3)
         ax.legend(fontsize=8, ncol=2)
         fig.tight_layout()
 
     def best_vs_m(self, fig: Figure, report: ExperimentReport) -> None:
         """!
-        @brief Лучшая точность (по рангам) от числа отобранных WAP.
-        @details Ось X логарифмическая; у точки подписан лучший ранг;
-        пунктир — полная матрица. Снизу — точность по зданию и этажу.
+        @brief Лучшая точность для каждого M (вкладка «Сколько WAP»).
+        @details Один столбец на каждое M, столбцы стоят с равным шагом.
+        Над столбцом — точность, внутри — r, при котором она получена.
+        Пунктир — точность со всеми WAP (M = 520), сам этот столбец серый.
         @param fig Фигура.
         @param report Отчёт.
         """
@@ -97,36 +100,35 @@ class ResearchPlotter:
             return
         ms = sorted(sel.best_by_m)
         best = [sel.best_by_m[m] for m in ms]
-        ax1 = fig.add_subplot(211)
-        ax2 = fig.add_subplot(212, sharex=ax1)
-        ax1.plot(ms, [b.acc * 100 for b in best], marker="o", linewidth=2, label="класс")
-        ax1.axhline(sel.full.acc * 100, color="0.4", linestyle="--", linewidth=1,
-                    label=f"полная матрица: {sel.full.acc * 100:.2f}%")
-        for m, b in zip(ms, best):
-            ax1.annotate(f"r={b.r}", (m, b.acc * 100), textcoords="offset points",
-                         xytext=(0, 6), ha="center", fontsize=8)
-        ax1.margins(y=0.15)
-        ax1.set_ylabel("Точность, %")
-        ax1.set_title("Лучшая точность от числа отобранных WAP (M)")
-        ax1.grid(True, alpha=0.3)
-        ax1.legend(loc="lower right", fontsize=8)
-        ax1.tick_params(labelbottom=False)
-        ax2.plot(ms, [b.building * 100 for b in best], marker="s", linewidth=2, label="здание")
-        ax2.plot(ms, [b.floor * 100 for b in best], marker="^", linewidth=2, label="этаж")
-        ax2.set_xscale("log", base=2)
-        ax2.set_xticks(ms)
-        ax2.set_xticklabels([str(m) for m in ms])
-        ax2.set_xlabel("M — число отобранных по Фишеру WAP")
-        ax2.set_ylabel("Точность, %")
-        ax2.grid(True, alpha=0.3)
-        ax2.legend(loc="lower right", fontsize=8)
+        acc = [b.acc * 100 for b in best]
+        ax = fig.add_subplot(111)
+        x = np.arange(len(ms))
+        colors = ["0.55" if m == sel.n_features else "C0" for m in ms]
+        bars = ax.bar(x, acc, width=0.7, color=colors)
+        ax.axhline(sel.full.acc * 100, color="0.3", linestyle="--", linewidth=1,
+                   label=f"все {sel.n_features} WAP: {sel.full.acc * 100:.1f} %")
+        for bar, b, a in zip(bars, best, acc):
+            cx = bar.get_x() + bar.get_width() / 2
+            ax.text(cx, a + 1, f"{a:.1f} %", ha="center", va="bottom", fontsize=9)
+            if a > 8:
+                ax.text(cx, a / 2, f"r = {b.r}", ha="center", va="center",
+                        fontsize=9, color="white")
+        ax.set_xticks(x)
+        ax.set_xticklabels([str(m) for m in ms])
+        ax.set_xlabel("M")
+        ax.set_ylabel("Точность, %")
+        ax.set_ylim(0, 115)
+        ax.set_title("Лучшая точность для каждого M (r подобран для каждого M)")
+        ax.grid(True, axis="y", alpha=0.3)
+        ax.legend(loc="upper left", fontsize=9)
         fig.tight_layout()
 
     def grid(self, fig: Figure, report: ExperimentReport) -> None:
         """!
-        @brief Тепловая карта точности по всей сетке: строки M, столбцы r.
-        @details Серые клетки — недопустимый ранг (r >= M). Рамкой выделена
-        лучшая клетка каждой строки.
+        @brief Таблица точности по всей сетке: строки M, столбцы r.
+        @details В каждой клетке — точность, %. Серые клетки — r не меньше M,
+        такой вариант не считается. Красной рамкой выделено лучшее r в
+        каждой строке; это те же числа, что на вкладке «Сколько WAP».
         @param fig Фигура.
         @param report Отчёт.
         """
@@ -146,9 +148,9 @@ class ResearchPlotter:
         ax.set_xticklabels([str(r) for r in sel.ranks])
         ax.set_yticks(np.arange(len(sel.m_grid)))
         ax.set_yticklabels([str(m) for m in sel.m_grid])
-        ax.set_xlabel("Ранг r")
-        ax.set_ylabel("M — число отобранных WAP")
-        ax.set_title("Точность распознавания: M x r")
+        ax.set_xlabel("r")
+        ax.set_ylabel("M")
+        ax.set_title("Точность, % для каждой пары M и r")
         mid = (np.nanmin(acc) + np.nanmax(acc)) / 2
         for i, m in enumerate(sel.m_grid):
             for j in range(len(sel.ranks)):
@@ -159,9 +161,15 @@ class ResearchPlotter:
             b = sel.best_by_m.get(m)
             if b is not None:
                 j = sel.ranks.index(b.r)
-                ax.add_patch(Rectangle((j - 0.5, i - 0.5), 1, 1,
-                                                          fill=False, edgecolor="red",
-                                                          linewidth=1.5))
+                ax.add_patch(Rectangle((j - 0.5, i - 0.5), 1, 1, fill=False,
+                                       edgecolor="red", linewidth=1.5))
+        handles = [Rectangle((0, 0), 1, 1, fill=False, edgecolor="red", linewidth=1.5,
+                             label="лучшее r для этого M")]
+        if not np.all(np.isfinite(acc)):
+            handles.append(Rectangle((0, 0), 1, 1, facecolor="#e6e6e6", edgecolor="0.6",
+                                     label="r ≥ M — не считается"))
+        ax.legend(handles=handles, loc="upper center", bbox_to_anchor=(0.5, -0.1),
+                  ncol=2, frameon=False, fontsize=9)
         fig.tight_layout()
 
     def cost_vs_m(self, fig: Figure, report: ExperimentReport) -> None:
@@ -196,7 +204,7 @@ class ResearchPlotter:
         ax2.set_xticks(ms)
         ax2.set_xticklabels([str(m) for m in ms])
         ax2.margins(y=0.2)
-        ax2.set_xlabel("M — число отобранных WAP")
+        ax2.set_xlabel("M")
         ax2.set_ylabel("Умножений на отпечаток")
         ax2.grid(True, alpha=0.3)
         fig.tight_layout()
@@ -204,7 +212,10 @@ class ResearchPlotter:
     def fisher_scores(self, fig: Figure, report: ExperimentReport) -> None:
         """!
         @brief Критерий Фишера всех WAP по убыванию, с отметками M.
-        @details Всё левее пунктира «M = …» входит в отобранный набор.
+        @details WAP выстроены от самого полезного к бесполезному; ось X
+        логарифмическая, чтобы начало списка было видно. Метки оси X — это
+        исследованные M: при заданном M берутся все WAP левее отметки.
+        Серая полоса справа — WAP с критерием 0 (не помогают совсем).
         @param fig Фигура.
         @param report Отчёт.
         """
@@ -215,84 +226,29 @@ class ResearchPlotter:
             return
         ax = fig.add_subplot(111)
         s = np.sort(sel.scores)[::-1]
-        ax.plot(np.arange(1, s.size + 1), s, linewidth=2)
+        x = np.arange(1, s.size + 1)
+        nonzero = int((s > 0).sum())
+        ax.plot(x, s, linewidth=2, color="C0")
+        ax.fill_between(x, 0, s, color="C0", alpha=0.15)
+        if nonzero < s.size:
+            ax.axvspan(nonzero + 0.5, s.size, color="0.85", zorder=0,
+                       label=f"{s.size - nonzero} WAP с нулевым критерием")
         for m in sel.m_grid:
             ax.axvline(m, color="0.5", linestyle="--", linewidth=0.8)
-            ax.text(m, s.max(), f" M={m}", rotation=90, va="top", ha="right",
-                    fontsize=8, color="0.3")
-        ax.set_xlabel("Место WAP в рейтинге Фишера")
-        ax.set_ylabel("Критерий Фишера (межклассовая / внутриклассовая)")
-        ax.set_title(f"Критерий Фишера для каждого WAP; ненулевых "
-                     f"{int((sel.scores > 0).sum())} из {sel.scores.size}")
-        ax.grid(True, alpha=0.3)
-        fig.tight_layout()
-
-    def tolerance(self, fig: Figure, report: ExperimentReport) -> None:
-        """!
-        @brief Минимальная M при допуске на потерю точности 0.5 / 1 / 2 / 5 п.п.
-        @details Высота столбца — найденная M; подпись — ранг, точность и
-        выигрыш по числу умножений относительно полной матрицы.
-        @param fig Фигура.
-        @param report Отчёт.
-        """
-        fig.clear()
-        sel = report.selection
-        if sel is None:
-            self._empty(fig, "Нет результатов")
-            return
-        ax = fig.add_subplot(111)
-        x = np.arange(len(sel.tolerances))
-        heights = [t.row.m if t.row else 0 for t in sel.tolerances]
-        bars = ax.bar(x, heights, width=0.6)
-        for b, t in zip(bars, sel.tolerances):
-            text = ("не достигнут" if t.row is None else
-                    f"M={t.row.m}, r={t.row.r}\n{t.row.acc * 100:.2f}%\n"
-                    f"умножений в {t.speedup:.1f} раза меньше")
-            ax.text(b.get_x() + b.get_width() / 2, b.get_height() + 5, text,
-                    ha="center", va="bottom", fontsize=8)
-        ax.set_xticks(x)
-        ax.set_xticklabels([f"допуск {t.tolerance * 100:.1f} п.п." for t in sel.tolerances])
-        ax.set_ylabel("Минимальная M")
-        ax.set_ylim(0, sel.n_features * 1.3)
-        ax.set_title(f"Наименьшая размерность при допуске к полной матрице "
-                     f"({sel.full.acc * 100:.2f}%)")
+        ax.set_xscale("log")
+        ax.set_xlim(1, s.size * 1.05)
+        ax.set_xticks([1] + list(sel.m_grid))
+        ax.set_xticklabels(["1"] + [str(m) for m in sel.m_grid])
+        ax.xaxis.set_minor_locator(matplotlib.ticker.NullLocator())
+        ax.set_ylim(bottom=0)
+        ax.set_xlabel("WAP по порядку полезности (метки — значения M)")
+        ax.set_ylabel("Критерий Фишера")
+        ax.set_title("Насколько каждый WAP помогает различать классы\n"
+                     "при заданном M берутся M первых WAP — всё левее отметки M",
+                     fontsize=10)
         ax.grid(True, axis="y", alpha=0.3)
-        fig.tight_layout()
-
-    def degeneracy(self, fig: Figure, report: ExperimentReport) -> None:
-        """!
-        @brief Диагностика вырождения: сколько раз предсказан и сколько раз
-        встречается каждый класс при лучшей сокращённой конфигурации.
-        @details Если предсказания сгущаются в немногих классах, а остальные
-        пустые, модель вырождается в тривиальный ответ. Пунктир — точность
-        ответа «всегда самый частый класс» в пересчёте на число отпечатков.
-        @param fig Фигура.
-        @param report Отчёт.
-        """
-        fig.clear()
-        sel = report.selection
-        if sel is None or sel.degeneracy is None:
-            self._empty(fig, "Нет сокращённых конфигураций")
-            return
-        d = sel.degeneracy
-        classes = sorted(set(d.true_classes.tolist()) | set(d.pred_classes.tolist()))
-        pred = dict(zip(d.pred_classes.tolist(), d.pred_counts.tolist()))
-        true = dict(zip(d.true_classes.tolist(), d.true_counts.tolist()))
-        ax = fig.add_subplot(111)
-        x = np.arange(len(classes))
-        w = 0.4
-        ax.bar(x - w / 2, [true.get(c, 0) for c in classes], width=w * 0.92,
-               color="C0", label="истинных меток")
-        ax.bar(x + w / 2, [pred.get(c, 0) for c in classes], width=w * 0.92,
-               color="C1", label="предсказаний")
-        ax.set_xticks(x)
-        ax.set_xticklabels([str(int(c)) for c in classes])
-        ax.set_xlabel("Класс (BUILDINGID × 10 + FLOOR)")
-        ax.set_ylabel("Число отпечатков валидации")
-        ax.set_title(f"Диагностика: M = {d.m}, r = {d.r}; точность {d.accuracy * 100:.2f}%, "
-                     f"ответ большинством {d.majority * 100:.2f}%, без AP: {d.empty}")
-        ax.grid(True, axis="y", alpha=0.3)
-        ax.legend()
+        if nonzero < s.size:
+            ax.legend(loc="upper right", fontsize=9)
         fig.tight_layout()
 
     # ------------------- эталоны ------------------------------------------
@@ -402,7 +358,7 @@ class ResearchPlotter:
         ms = sorted(par.costs)
         ax.set_xticks(np.arange(len(ms)))
         ax.set_xticklabels([f"{m}\nr={par.costs[m].r}" for m in ms], fontsize=6.5)
-        ax.set_xlabel("M (WAP по Фишеру), r — лучший ранг")
+        ax.set_xlabel("M и лучшее r")
 
     def parallel_time(self, fig: Figure, report: ExperimentReport) -> None:
         """!

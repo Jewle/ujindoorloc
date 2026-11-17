@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """!
 @file heatmap_controller.py
-@brief Контроллер окна «Heatmap класса».
+@brief Контроллер окна «Тепловая карта».
 """
 
 import os
@@ -76,7 +76,7 @@ class HeatmapController(Controller):
         self.ax, self.data = self.renderer.draw(
             self.view.panel.fig, idx, title, self.view.only_seen.get(),
             self.view.sort_mode())
-        self.view.set_status("наведите на ячейку — точка/WAP/RSSI; клик — вектор RSSI точки")
+        self.view.set_status("")
         self.view.panel.draw_idle()
 
     def _on_motion(self, event) -> None:

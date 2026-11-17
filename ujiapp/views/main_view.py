@@ -5,6 +5,7 @@
 """
 
 import tkinter as tk
+from tkinter import ttk
 from typing import Callable, List, Optional, Sequence
 
 from .. import config
@@ -15,11 +16,14 @@ class MainView(View):
     """!
     @brief Виджеты главного окна «UJIndoorLoc — просмотр точек по помещениям».
 
-    @details Панель сверху: Здание, Этаж, Помещение, Точек, «Обновить»,
-    «Heatmap класса», «Эталон класса», «Исследование…», справа — строка информации. Под ней —
-    полотно matplotlib с панелью навигации. Команды назначает контроллер
-    через bind_*().
+    @details Панель сверху: Здание, Этаж, Помещение, Точек, «Обновить» и
+    выпадающее меню «Действия» («Тепловая карта», «Эталон класса»,
+    «Исследование…»), справа — строка информации. Под ней — полотно
+    matplotlib с панелью навигации. Команды назначает контроллер через bind_*().
     """
+
+    ## @brief Пункты меню «Действия» по порядку.
+    ACTIONS = ("Тепловая карта", "Эталон класса", "Исследование…")
 
     def __init__(self, buildings: Sequence[int]):
         """!
@@ -56,12 +60,14 @@ class MainView(View):
 
         ## @brief Кнопка «Обновить».
         self.btn_refresh = self.add_button(bar, "Обновить", None, padx=4)
-        ## @brief Кнопка «Heatmap класса».
-        self.btn_heatmap = self.add_button(bar, "Heatmap класса", None, padx=4)
-        ## @brief Кнопка «Эталон класса».
-        self.btn_prototype = self.add_button(bar, "Эталон класса", None, padx=4)
-        ## @brief Кнопка окна исследования.
-        self.btn_research = self.add_button(bar, "Исследование…", None, padx=4)
+        ## @brief Кнопка выпадающего меню «Действия».
+        self.btn_actions = ttk.Menubutton(bar, text="Действия")
+        self.btn_actions.pack(side=tk.LEFT, padx=4)
+        ## @brief Меню «Действия»: тепловая карта, эталон класса, исследование.
+        self.actions_menu = tk.Menu(self.btn_actions, tearoff=False)
+        for label in self.ACTIONS:
+            self.actions_menu.add_command(label=label)
+        self.btn_actions["menu"] = self.actions_menu
 
         ## @brief Текст строки информации справа.
         self.info_var = tk.StringVar()
@@ -95,16 +101,15 @@ class MainView(View):
     def bind_buttons(self, refresh: Callable, heatmap: Callable, prototype: Callable,
                      research: Callable) -> None:
         """!
-        @brief Команды кнопок панели.
+        @brief Команды кнопки «Обновить» и пунктов меню «Действия».
         @param refresh «Обновить».
-        @param heatmap «Heatmap класса».
+        @param heatmap «Тепловая карта».
         @param prototype «Эталон класса».
         @param research «Исследование…».
         """
         self.btn_refresh.configure(command=refresh)
-        self.btn_heatmap.configure(command=heatmap)
-        self.btn_prototype.configure(command=prototype)
-        self.btn_research.configure(command=research)
+        for i, cmd in enumerate((heatmap, prototype, research)):
+            self.actions_menu.entryconfigure(i, command=cmd)
 
     # --------------------------- значения ---------------------------------
     @property

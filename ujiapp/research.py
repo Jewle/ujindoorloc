@@ -23,7 +23,7 @@
 - GridResult — одна клетка сетки (M, r);
 - ApSelectionModel — модель при фиксированном наборе столбцов: обучение
   базисов и онлайн-распознавание;
-- ApSelectionStudy — вся сетка M x r, лучшие ранги, допуски, диагностика;
+- ApSelectionStudy — вся сетка M x r и лучшие ранги;
 - PrototypeStudy — эталоны классов и распознавание по скалярному произведению;
 - ParallelRecognitionStudy — то же SVD-распознавание, но на все 13 классов
   сразу: на CPU одним умножением и на видеокарте (PyTorch: CUDA / Apple MPS),
@@ -169,43 +169,6 @@ class ApSelectionModel:
 
 
 @dataclass
-class ToleranceResult:
-    """!
-    @brief Минимальная размерность M при допуске на потерю точности.
-    """
-    ## @brief Допуск, доля (0.01 = 1 п.п.).
-    tolerance: float
-    ## @brief Лучшая строка при найденном M или None.
-    row: Optional[GridResult]
-    ## @brief Во сколько раз меньше умножений, чем у полной матрицы.
-    speedup: float = 0.0
-    ## @brief Память базисов относительно полной матрицы, доля.
-    memory: float = 0.0
-
-
-@dataclass
-class DegeneracyResult:
-    """!
-    @brief Диагностика вырождения на лучшей сокращённой конфигурации.
-    """
-    ## @brief Размерность и ранг.
-    m: int
-    r: int
-    ## @brief Классы и сколько раз каждый предсказан.
-    pred_classes: np.ndarray
-    pred_counts: np.ndarray
-    ## @brief Классы и сколько раз каждый встречается в валидации.
-    true_classes: np.ndarray
-    true_counts: np.ndarray
-    ## @brief Точность ответа «всегда самый частый класс».
-    majority: float
-    ## @brief Достигнутая точность.
-    accuracy: float
-    ## @brief Отпечатков, где не видна ни одна отобранная AP.
-    empty: int
-
-
-@dataclass
 class ApSelectionResult:
     """!
     @brief Результаты исследования отбора точек доступа.
@@ -226,10 +189,6 @@ class ApSelectionResult:
     best_by_m: Dict[int, GridResult]
     ## @brief Отобранные столбцы для каждого M.
     columns_by_m: Dict[int, np.ndarray]
-    ## @brief Допуски.
-    tolerances: List[ToleranceResult]
-    ## @brief Диагностика вырождения (None, если сокращённых M нет).
-    degeneracy: Optional[DegeneracyResult]
 
     @property
     def full(self) -> GridResult:
@@ -257,12 +216,8 @@ class ApSelectionStudy:
     @brief Исследование «отбор M WAP по Фишеру x ранг SVD».
 
     @details Повторяет main() из uji_svd_ap_selection.py без проверки по
-    USERID: сетка M x r, сводная таблица лучших рангов, минимальная M при
-    допусках 0.5 / 1 / 2 / 5 п.п. и диагностика вырождения.
+    USERID: сетка M x r и сводная таблица лучших рангов.
     """
-
-    ## @brief Допуски на потерю точности, доли.
-    TOLERANCES = (0.005, 0.01, 0.02, 0.05)
 
     def __init__(self, normalizer: RssiNormalizer, log: LogFn):
         """!
@@ -300,7 +255,6 @@ class ApSelectionStudy:
 
         rows: List[GridResult] = []
         columns_by_m: Dict[int, np.ndarray] = {}
-        models: Dict[int, ApSelectionModel] = {}
         self.log("\n" + RULE)
         self.log("Обучение и распознавание")
         self.log(RULE)
@@ -312,7 +266,6 @@ class ApSelectionStudy:
             if not usable:
                 self.log(f"\nM = {m}: допустимых рангов нет, пропуск.")
                 continue
-            models[m] = model
             tag = "полная матрица" if m == n_features else "сокращённая матрица"
             self.log(f"\nM = {m:3d} ({tag}), обучение {len(classes)} SVD: {train_time:.4f} с")
             for r in usable:
@@ -335,11 +288,9 @@ class ApSelectionStudy:
             best_by_m[m] = max((row for row in rows if row.m == m), key=lambda row: row.acc)
         full = best_by_m[n_features]
         self._summary(best_by_m, full)
-        tolerances = self._tolerances(best_by_m, full, len(classes), n_features)
-        degeneracy = self._degeneracy(best_by_m, models, n_features, xva_scaled, yva)
         return ApSelectionResult(scores, fisher_time, n_features,
                                  [m for m in m_grid if m in best_by_m], ranks, rows,
-                                 best_by_m, columns_by_m, tolerances, degeneracy)
+                                 best_by_m, columns_by_m)
 
     def _summary(self, best_by_m: Dict[int, GridResult], full: GridResult) -> None:
         """!
@@ -365,78 +316,6 @@ class ApSelectionStudy:
                      f"{row.train_time:12.4f} "
                      f"{row.rec_time * 1000:13.2f} "
                      f"{row.mac:12d}")
-
-    def _tolerances(self, best_by_m, full, n_classes, n_features) -> List[ToleranceResult]:
-        """!
-        @brief Наименьшая M, у которой лучшая точность не ниже полной минус допуск.
-        @details Для найденной M считаются выигрыш по числу умножений и объём
-        памяти базисов (13 * r * M) относительно полной матрицы.
-        @param best_by_m Лучшие строки.
-        @param full Лучшая строка полной матрицы.
-        @param n_classes Число классов.
-        @param n_features Число признаков.
-        @return Список ToleranceResult.
-        """
-        self.log("\n" + RULE)
-        self.log("Минимальная размерность при заданном допуске на потерю точности")
-        self.log(RULE)
-        out = []
-        for tol in self.TOLERANCES:
-            fitting = [m for m in sorted(best_by_m) if best_by_m[m].acc >= full.acc - tol]
-            if not fitting:
-                self.log(f"  допуск {tol * 100:4.1f} п.п.: не достигнут ни при одном M")
-                out.append(ToleranceResult(tol, None))
-                continue
-            row = best_by_m[fitting[0]]
-            speedup = full.mac / row.mac
-            memory = (n_classes * row.r * row.m) / (n_classes * full.r * n_features)
-            self.log(f"  допуск {tol * 100:4.1f} п.п.: M = {row.m:3d}, r = {row.r:2d}, "
-                     f"точность {row.acc * 100:6.2f}%, "
-                     f"умножений в {speedup:5.2f} раза меньше, "
-                     f"память базисов {memory * 100:5.1f}% от полной")
-            out.append(ToleranceResult(tol, row, speedup, memory))
-        return out
-
-    def _degeneracy(self, best_by_m, models, n_features, xva_scaled, yva) -> Optional[DegeneracyResult]:
-        """!
-        @brief Проверка, не свёлся ли лучший сокращённый вариант к тривиальному ответу.
-        @details Берётся сокращённая M с лучшей точностью (при равенстве —
-        меньшая), распределение предсказаний сравнивается с истинным,
-        считается точность ответа «всегда самый частый класс» и число
-        отпечатков, где не видна ни одна из отобранных AP.
-        @param best_by_m Лучшие строки.
-        @param models Обученные модели по M.
-        @param n_features Число признаков.
-        @param xva_scaled Валидация в [0, 1].
-        @param yva Метки валидации.
-        @return DegeneracyResult или None.
-        """
-        reduced = [m for m in sorted(best_by_m) if m != n_features]
-        if not reduced:
-            return None
-        probe_m = max(reduced, key=lambda m: (best_by_m[m].acc, -m))
-        probe = best_by_m[probe_m]
-        model = models[probe_m]
-        pred = model.recognize(xva_scaled, probe.r)
-        values, counts = np.unique(pred, return_counts=True)
-        tv, tc = np.unique(yva, return_counts=True)
-        majority = tc.max() / len(yva)
-        empty = int(np.sum(xva_scaled[:, model.columns].sum(axis=1) == 0))
-
-        self.log("\n" + RULE)
-        self.log(f"Диагностика вырождения: M = {probe_m}, r = {probe.r}")
-        self.log(RULE)
-        self.log("  распределение предсказаний: "
-                 + ", ".join(f"{int(v)}:{int(n)}" for v, n in zip(values, counts)))
-        self.log("  распределение истинных меток: "
-                 + ", ".join(f"{int(v)}:{int(n)}" for v, n in zip(tv, tc)))
-        self.log(f"  точность тривиального ответа большинством: {majority * 100:.2f}%")
-        self.log(f"  достигнутая точность:                      {probe.acc * 100:.2f}%")
-        self.log(f"  отпечатков без единой отобранной AP: {empty} из {len(yva)}")
-        if probe.acc <= majority + 1e-9:
-            self.log("  ВНИМАНИЕ: результат не превосходит тривиальный ответ.")
-        return DegeneracyResult(probe_m, probe.r, values, counts, tv, tc,
-                                float(majority), probe.acc, empty)
 
 
 @dataclass

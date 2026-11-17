@@ -1753,24 +1753,20 @@ def _split_tol(line: str) -> Tuple[str, str]:
 
 class Summary(Scene):
     """!
-    @brief Итоги ApSelectionStudy: _summary, _tolerances, _degeneracy.
+    @brief Итоги ApSelectionStudy: _summary.
 
     @details Сводная таблица лучших r для каждого M (точность, Δ к полной
-    матрице, умножений на отпечаток), затем для допусков 0.5 / 1 / 2 / 5 п.п.
-    подсвечиваются подходящие строки и выбирается наименьшее M (строки
-    отчёта — настоящие), в конце — проверка на вырождение: распределения
-    предсказаний и истинных меток, ответ большинством и отпечатки без
-    отобранных AP.
+    матрице, умножений на отпечаток). Допуски и проверка на вырождение
+    убраны из программы 2026-11-17, поэтому и из сцены.
     """
     chapter = CHAPTER
-    title = "Итоги: допуск и проверка на вырождение"
+    title = "Итоги: лучшее r для каждого M"
 
     def build(self) -> None:
         """!
         @brief Раскладка и анимация сцены.
         """
         ex = self.ex
-        sel = ex.report.selection
         full = ex.full
         ms = sorted(ex.best_by_m)
         M = int(ex.demo_m)
@@ -1778,11 +1774,9 @@ class Summary(Scene):
         boxes = _top_chain(self, [
             ("ApSelectionStudy.run", "best_by_m: max по acc", "lib"),
             ("ApSelectionStudy", "._summary(best_by_m, full)", "lib"),
-            ("ApSelectionStudy", "._tolerances(…)", "lib"),
-            ("ApSelectionStudy", "._degeneracy(…)", "lib"),
-            ("ApSelectionResult", "tolerances, degeneracy", "data"),
+            ("ApSelectionResult", "best_by_m", "data"),
         ], 0.3)
-        b_run, b_sum, b_tol, b_deg, b_res = boxes
+        b_run, b_sum, b_res = boxes
 
         # --- сводная таблица
         t = 0.4
@@ -1799,7 +1793,6 @@ class Summary(Scene):
         tab = _ImgTable(self, tx0, ty0, [0.8, 0.6, 1.35, 1.45, 1.6], rows,
                         header=["M", "r", "точность", "Δ к полной", "умнож./отп."],
                         row_h=rh, size=10)
-        tw_ = tab.width
         _send(self, [_bottom(b_run), (_bottom(b_run)[0], 6.6), (tx0 + 3.0, 6.6), (tx0 + 3.0, 6.32)],
               t + 0.8, f"best_by_m: {len(ms)} строк", dur=1.0, keep=0.6, trim=(0.3, 0.05))
         tab.show_rows(t + 2.0, step=0.22)
@@ -1828,167 +1821,7 @@ class Summary(Scene):
         if M in ms:
             tab.highlight_row(t + 4.4, ms.index(M), color="#ffffff")
 
-        # --- допуски
-        t = 16.8
-        self.say(t, 25.4, "Какую потерю точности можно стерпеть? Программа пробует допуски 0.5, "
-                          "1, 2 и 5 процентных пунктов и для каждого ищет самое маленькое M.")
-        self.code(t, 37.0, "research.py · ApSelectionStudy._tolerances()")
-        b_tol.lit(t, 36.0)
-        rx = 6.85
-        tol_t = self.add(Text(rx, 6.2, "наименьшее M, где точность ≥ полной − допуск", size=10.5,
-                              ha="left"))
-        tol_t.show(t + 0.3, 0.4)
-        thr = self.add(Text(rx, 5.65, "", size=10.5, mono=True, ha="left"))
-        frame = self.add(Rect(tx0 - 0.03, ty0 - rh, tw_ + 0.06, rh, fc="none", ec="#2e8540",
-                              lw=2.4, r=0.02, anchor="tl", z=3.0))
-        tol_lines = [_split_tol(_log_line(ex, f"допуск {tr.tolerance * 100:4.1f} п.п."))
-                     for tr in sel.tolerances]
-        tol_actors = []
-        tt = t + 1.2
-        prev_fit: List[int] = []
-        for k, tr in enumerate(sel.tolerances):
-            tol = tr.tolerance
-            thr_v = (full.acc - tol) * 100
-            thr.change(tt, f"порог = {full.acc * 100:.2f}% − {tol * 100:.1f} п.п. = {thr_v:.2f}%")
-            if k == 0:
-                thr.show(tt, 0.3)
-            fit = [i for i, m in enumerate(ms) if ex.best_by_m[m].acc >= full.acc - tol]
-            for i in range(len(ms)):
-                col = "#d9f0d9" if i in fit else "#ffffff"
-                if (i in fit) != (i in prev_fit) or k == 0:
-                    tab.highlight_row(tt + 0.5, i, color=col, dur=0.4)
-            prev_fit = fit
-            if tr.row is not None and tr.row.m in ms:
-                i0 = ms.index(tr.row.m)
-                if k == 0:
-                    frame.set(tt + 0.9, y=ty0 - rh * (i0 + 1))
-                    frame.show(tt + 0.9, 0.3)
-                else:
-                    frame.move(tt + 0.9, 0.5, y=ty0 - rh * (i0 + 1))
-            l1, l2 = tol_lines[k]
-            y1 = 4.95 - 0.8 * k
-            iw = 8.75
-            a1 = self.add(Img(_text_image([(l1, INK), ("   " + l2, MUTED)], iw, 0.32),
-                              rx + iw / 2,
-                              y1 - 0.16, iw, 0.64, z=4.0))
-            a1.show(tt + 1.3, 0.5)
-            tol_actors.append(a1)
-            _send(self, [(tx0 + tw_ + 0.05, ty0 - rh * (ms.index(tr.row.m) + 1.5)
-                          if tr.row is not None and tr.row.m in ms else 4.0),
-                         (rx - 0.1, y1)], tt + 0.9, None, keep=0.6, lw=1.6, head=0.12)
-            tt += 2.0
-        reduced_ok = [tr for tr in sel.tolerances if tr.row is not None and tr.row.m != full.m]
-        t = max(25.6, tt - 0.4)
-        if not reduced_ok:
-            msg = (f"Здесь даже допуск {sel.tolerances[-1].tolerance * 100:.0f} п.п. не позволяет "
-                   f"урезать роутеры: подходит только полная матрица, M = {full.m}.")
-        else:
-            tr = reduced_ok[0]
-            msg = (f"При допуске {tr.tolerance * 100:.1f} п.п. хватает M = {tr.row.m}: умножений "
-                   f"в {tr.speedup:.1f} раза меньше, память базисов — {tr.memory * 100:.1f}\u00a0%.")
-        self.say(t, t + 5.4, msg)
-        note = self.add(Text(rx, 1.6, f"во сколько раз меньше = {full.mac} / mac;   память = "
-                                      f"{len(ex.classes_lab)}·r·M / ({len(ex.classes_lab)}·"
-                                      f"{full.r}·{full.m})", size=9.5, mono=True, ha="left",
-                             color=MUTED))
-        note.show(t + 5.6, 0.4)
-        self.say(t + 5.6, 36.6, "Для подходящего варианта считается выигрыш: во сколько раз меньше "
-                             "умножений и сколько памяти займут базисы.")
-
-        # --- вырождение
-        t = 36.8
-        dg = sel.degeneracy
-        for a in [tol_t, thr, note] + tol_actors:
-            a.hide(t, 0.5)
-        frame.hide(t, 0.4)
-        for i in range(len(ms)):
-            tab.highlight_row(t + 0.2, i, color="#ffffff", dur=0.3)
-        self.code(t, 59.0, "research.py · ApSelectionStudy._degeneracy()")
-        b_deg.lit(t, 58.0)
-        if dg is None:
-            self.say(t, 42.0, "Сокращённых вариантов нет — проверять на вырождение нечего.")
-            self.duration = 42.6
-            return
-        i_p = ms.index(dg.m) if dg.m in ms else 0
-        tab.highlight_row(t + 0.8, i_p, color="#fde6cc")
-        self.say(t, 42.2, f"Последняя проверка — не хитрит ли модель. Берём лучший сокращённый "
-                          f"вариант: M = {dg.m}, r = {dg.r}.")
-        d_t = self.add(Text(rx, 6.2, f"M = {dg.m}, r = {dg.r}: сколько раз назван класс и сколько "
-                                     f"их на самом деле", size=10.5, ha="left"))
-        d_t.show(t + 0.6, 0.4)
-        _send(self, [(tx0 + tw_ + 0.05, ty0 - rh * (i_p + 1.5)), (rx + 0.6, 5.3)], t + 0.8,
-              f"recognize(xva, r = {dg.r})", dur=1.0, keep=0.6, curve=0.1, trim=(1.4, 0.2))
-        classes = sorted(set(dg.true_classes.tolist()) | set(dg.pred_classes.tolist()))
-        true = dict(zip(dg.true_classes.tolist(), dg.true_counts.tolist()))
-        pred = dict(zip(dg.pred_classes.tolist(), dg.pred_counts.tolist()))
-        tv = [true.get(c, 0) for c in classes]
-        pv = [pred.get(c, 0) for c in classes]
-        vmax = float(max(tv + pv)) or 1.0
-        bx0, bw, by0, bh = rx + 0.25, 8.4, 2.95, 2.0
-        step = bw / len(classes)
-        b_true = self.add(Bars(bx0 - 0.2 * step, by0, bw, bh, tv, vmax=vmax, color="#4c72b0",
-                               gap=0.62))
-        b_pred = self.add(Bars(bx0 + 0.2 * step, by0, bw, bh, pv, vmax=vmax, color="#e07b00",
-                               gap=0.62, baseline=False))
-        t = 42.4
-        b_true.show(t - 2.0, 0.3)
-        b_true.grow(t - 1.9, 0.8, stagger=0.06)
-        b_pred.show(t - 0.6, 0.3)
-        b_pred.grow(t - 0.5, 0.8, stagger=0.06)
-        c_tx = []
-        for i, c in enumerate(classes):
-            tx = self.add(Text(bx0 + (i + 0.5) * step - 0.2 * step, by0 - 0.2, str(int(c)), size=9,
-                               mono=True))
-            tx.show(t - 1.9, 0.3)
-            c_tx.append(tx)
-        lg = [(self.add(Rect(rx + 0.4, 5.5, 0.3, 0.2, fc="#4c72b0", ec="none", r=0.02)),
-               self.add(Text(rx + 0.62, 5.5, "истинных меток", size=9.5, ha="left"))),
-              (self.add(Rect(rx + 2.9, 5.5, 0.3, 0.2, fc="#e07b00", ec="none", r=0.02)),
-               self.add(Text(rx + 3.12, 5.5, "предсказаний", size=9.5, ha="left")))]
-        for k, (a, b) in enumerate(lg):
-            a.show(t - 1.8 + 1.4 * k, 0.3)
-            b.show(t - 1.8 + 1.4 * k, 0.3)
-        n_pred_cls = len(dg.pred_classes)
-        if n_pred_cls >= len(dg.true_classes) - 1:
-            msg = ("Синие — сколько отпечатков каждого класса на самом деле, оранжевые — сколько "
-                   "раз программа его назвала. Они похожи: ответы не «одни и те же».")
-        else:
-            msg = (f"Синие — сколько отпечатков каждого класса на самом деле, оранжевые — ответы "
-                   f"программы: они собрались лишь в {n_pred_cls} классах.")
-        self.say(t, 48.2, msg)
-        t = 48.4
-        lines = [_log_line(ex, "точность тривиального"), _log_line(ex, "достигнутая точность"),
-                 _log_line(ex, "отпечатков без единой")]
-        warn = _log_line(ex, "ВНИМАНИЕ")
-        if warn:
-            lines.append(warn)
-        l_act = []
-        iw = 8.75
-        for k, s in enumerate(lines):
-            tx = self.add(Img(_text_image([(s, "#bf3a30" if s.startswith("ВНИМАНИЕ") else INK)],
-                                          iw, 0.36), rx + iw / 2, 2.35 - 0.36 * k,
-                              iw, 0.36,
-                              z=4.0))
-            tx.show(t + 0.3 + (0 if k < 2 else 6.0) + 0.6 * min(k, 1), 0.4)
-            l_act.append(tx)
-        better = dg.accuracy > dg.majority + 1e-9
-        self.say(t, 54.2, f"Если всегда отвечать самым частым классом, угадаешь лишь "
-                          f"{dg.majority * 100:.2f}\u00a0%. А модель угадывает {dg.accuracy * 100:.2f}\u00a0% — "
-                          + ("она правда работает." if better else "это не лучше угадывания!"))
-        t = 54.4
-        if dg.empty > 0:
-            fp = _plural(dg.empty, "отпечаток", "отпечатка", "отпечатков")
-            hear = "не слышит" if _plural(dg.empty, "1", "2", "5") == "1" else "не слышат"
-            msg = (f"И ещё: {dg.empty} {fp} из {ex.n_val} {hear} ни одного из {dg.m} отобранных "
-                   f"роутеров. У них все энергии равны 0, и ответ — всегда первый класс "
-                   f"({int(ex.classes_lab[0])}).")
-        else:
-            msg = (f"Отпечатков, где не слышен ни один из {dg.m} отобранных роутеров, нет — "
-                   f"каждому есть что сравнить.")
-        self.say(t, 60.0, msg)
-        l_act[2].pulse(t + 0.8)
-        b_res.lit(t + 1.0, 59.4)
-        self.duration = 60.6
+        self.duration = 17.0
 
 
 # ----------------------------------------------------------------------------

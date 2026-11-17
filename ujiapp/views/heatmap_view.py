@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """!
 @file heatmap_view.py
-@brief Окно «Heatmap класса»: тепловая карта RSSI текущего класса.
+@brief Окно «Тепловая карта»: тепловая карта RSSI текущего класса.
 """
 
 import tkinter as tk
@@ -26,7 +26,7 @@ class HeatmapView(View):
         @brief Строит окно.
         @param master Главное окно.
         """
-        super().__init__(master, "UJIndoorLoc — heatmap RSSI класса", "1100x760")
+        super().__init__(master, "UJIndoorLoc — тепловая карта RSSI класса", "1100x760")
         bar = self.make_bar()
         ## @brief Кнопка «предыдущий класс».
         self.btn_prev = self.add_button(bar, "◀", None, width=3)

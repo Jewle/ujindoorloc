@@ -29,10 +29,9 @@ class ResearchController(Controller):
     ## @brief Период опроса модели, мс.
     POLL_MS = 100
     ## @brief Имена PNG-файлов для вкладок (в порядке ResearchPlotter.TITLES).
-    FILE_NAMES = ["01_accuracy_vs_rank", "02_best_vs_m", "03_grid_m_r",
-                  "04_cost_vs_m", "05_fisher_scores", "06_tolerance",
-                  "07_degeneracy", "08_prototype_accuracy", "09_prototypes",
-                  "10_parallel_time", "11_parallel_steps"]
+    FILE_NAMES = ["01_accuracy_vs_r", "02_best_vs_m", "03_table_m_r",
+                  "04_cost_vs_m", "05_fisher_scores", "06_prototype_accuracy",
+                  "07_prototypes", "08_parallel_time", "09_parallel_steps"]
 
     def __init__(self, model: ResearchModel, view: ResearchView):
         """!
@@ -123,7 +122,7 @@ class ResearchController(Controller):
         @brief Сохраняет все графики в PNG.
         """
         if self.model.report is None:
-            self.view.show_info("PNG", "Сначала запустите исследование.")
+            self.view.show_info("Сохранить графики", "Сначала запустите исследование.")
             return
         out = self.view.ask_directory()
         if not out:

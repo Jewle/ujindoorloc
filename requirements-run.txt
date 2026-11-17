@@ -1,0 +1,28 @@
+# Зависимости для запуска UJIApp из исходников (без сборки exe).
+# Все версии зафиксированы и проверены на совместимость для Windows x64, Python 3.12.
+# Скачать колёса для установки без интернета (на любом компьютере, в т. ч. на Mac):
+#   pip3 download -r requirements-run.txt --platform win_amd64 --python-version 3.12 --only-binary=:all: --no-deps -d wheels
+# torch с PyPI под Windows — версия только для CPU.
+contourpy==1.4.0
+cycler==0.12.1
+filelock==4.2.10
+fonttools==4.68.0
+fsspec==2026.9.0
+jinja2==3.1.6
+kiwisolver==1.5.1
+markupsafe==3.0.4
+matplotlib==3.9.2
+mpmath==1.3.0
+networkx==3.7
+numpy==2.1.3
+packaging==26.3
+pandas==2.2.3
+pillow==13.0.0
+pyparsing==3.3.3
+python-dateutil==4.0.0
+pytz==2026.6
+setuptools==84.2.1
+sympy==1.13.1
+torch==2.5.1
+typing-extensions==4.16.0
+tzdata==2026.6

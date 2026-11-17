@@ -17,8 +17,8 @@ class ResearchView(View):
 
     @details
     - верхняя панель: размерности M, ранги r, число повторов замера
-      времени, флажки «эталоны» и «GPU», кнопка «Запустить», справа — сохранение
-      отчёта и PNG всех графиков;
+      времени, флажки «эталоны» и «GPU», кнопка «Запустить», справа —
+      «Сохранить отчёт» и «Сохранить графики» (PNG всех вкладок);
     - вторая панель: путь к валидационной выборке и кнопка выбора файла;
     - слева — текстовый отчёт моноширинным шрифтом (как вывод скрипта в
       консоль), справа — вкладки с графиками, у каждого своя панель навигации;
@@ -39,11 +39,15 @@ class ResearchView(View):
         super().__init__(master, "UJIndoorLoc — исследование: отбор WAP по Фишеру и SVD",
                          "1400x860")
         bar = self.make_bar()
-        self.add_label(bar, "M (WAP по Фишеру):")
+        ## @brief Сохранение графиков (упаковано первым, чтобы не сжималось).
+        self.btn_png = self.add_button(bar, "Сохранить графики", None, side=tk.RIGHT, padx=4)
+        ## @brief Сохранение отчёта.
+        self.btn_report = self.add_button(bar, "Сохранить отчёт", None, side=tk.RIGHT, padx=4)
+        self.add_label(bar, "M:")
         ## @brief Текст поля размерностей M.
         self.m_var = tk.StringVar(value=m_text)
         self.add_entry(bar, self.m_var, 30, padx=(2, 10))
-        self.add_label(bar, "Ранги r:")
+        self.add_label(bar, "r:")
         ## @brief Текст поля рангов.
         self.ranks_var = tk.StringVar(value=ranks_text)
         self.add_entry(bar, self.ranks_var, 22, padx=(2, 10))
@@ -59,10 +63,6 @@ class ResearchView(View):
         self.add_checkbutton(bar, "GPU", self.parallel_on, padx=(0, 10))
         ## @brief Кнопка запуска.
         self.btn_run = self.add_button(bar, "Запустить", None, padx=4)
-        ## @brief Сохранение PNG.
-        self.btn_png = self.add_button(bar, "PNG графиков…", None, side=tk.RIGHT, padx=4)
-        ## @brief Сохранение отчёта.
-        self.btn_report = self.add_button(bar, "Отчёт…", None, side=tk.RIGHT, padx=4)
 
         bar2 = self.make_bar(padding=(6, 0, 6, 6))
         self.add_label(bar2, "Валидация:")
@@ -110,8 +110,8 @@ class ResearchView(View):
         """!
         @brief Назначает команды кнопкам.
         @param run «Запустить».
-        @param report «Отчёт…».
-        @param png «PNG графиков…».
+        @param report «Сохранить отчёт».
+        @param png «Сохранить графики».
         @param val «Файл валидации…».
         """
         self.btn_run.configure(command=run)
@@ -179,7 +179,7 @@ class ResearchView(View):
         @brief Диалог выбора папки.
         @return Путь или None.
         """
-        return filedialog.askdirectory(parent=self.window, title="Папка для PNG") or None
+        return filedialog.askdirectory(parent=self.window, title="Папка для графиков") or None
 
     def ask_save_report(self) -> Optional[str]:
         """!
