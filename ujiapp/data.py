@@ -3,13 +3,12 @@
 @file data.py
 @brief Библиотека подгрузки и нормализации данных UJIndoorLoc.
 
-@details Здесь три класса:
+@details Классы модуля:
 - UjiColumns — какие столбцы CSV что означают (WAP, координаты, здание…);
 - UjiDataset — загруженная таблица и все выборки, которые нужны окнам и
   исследованию: точки этажа, комнаты, классы (здание, этаж), метки;
 - UjiDataLoader — поиск файла и чтение CSV;
-- RssiNormalizer — нормализация RSSI для исследования. Сами формулы лежат в math_core.RssiMath, здесь
-  они только применяются с параметрами датасета.
+- RssiNormalizer — нормализация RSSI (формулы из math_core.RssiMath).
 """
 
 import os
@@ -132,7 +131,7 @@ class UjiDataset:
     @property
     def shape(self) -> Tuple[int, int]:
         """!
-        @brief Форма полной таблицы (как печатал исходный скрипт: rows x cols).
+        @brief Форма полной таблицы (строки x столбцы).
         @return df.shape.
         """
         return self.df.shape
@@ -243,7 +242,7 @@ class UjiDataset:
 
     def rssi(self, idx: np.ndarray) -> np.ndarray:
         """!
-        @brief Сырые RSSI выбранных строк (как в исходном viewer: через pandas).
+        @brief Сырые RSSI выбранных строк.
         @param idx Номера строк.
         @return Матрица (len(idx) x 520), float.
         """
@@ -290,9 +289,7 @@ class UjiDataLoader:
 
     @details Путь ищется сначала относительно текущего каталога, затем
     относительно каталога программы (где лежит main.py; в собранном exe —
-    где лежит exe). Регистр имени файла
-    не учитывается: trainingData.csv и TrainingData.csv считаются одним файлом
-    (на Linux это важно, на macOS файловая система и так не различает регистр).
+    где лежит exe). Регистр имени файла не учитывается.
     """
 
     def __init__(self, base_dirs: Optional[Sequence[str]] = None):

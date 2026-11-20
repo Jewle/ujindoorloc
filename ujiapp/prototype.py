@@ -23,7 +23,7 @@ from .math_core import PrototypeClassifier
 
 ## @brief Нормировки эталона: ключ -> подпись в интерфейсе.
 NORM_LABELS = {
-    "energy": "[0, 1]",
+    "energy": "[0, 1] и длина вектора 1 (как в исследовании)",
     "unit": "[0, 1] без нормирования длины",
 }
 

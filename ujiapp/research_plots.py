@@ -26,8 +26,8 @@ class ResearchPlotter:
     """
 
     ## @brief Названия вкладок в порядке показа.
-    TITLES = ["Точность", "Сколько WAP", "Таблица M и r", "Время", "Фишер",
-              "Эталоны", "Все эталоны", "GPU", "Шаги"]
+    TITLES = ["Точность", "WAP", "M x R", "Время", "К-ий Фишера",
+              "Эталоны", "Все эталоны", "GPU + CPU", "Шаги"]
 
     def plots(self) -> Dict[str, Callable[[Figure, ExperimentReport], None]]:
         """!

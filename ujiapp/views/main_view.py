@@ -16,9 +16,9 @@ class MainView(View):
     """!
     @brief Виджеты главного окна «UJIndoorLoc — просмотр точек по помещениям».
 
-    @details Панель сверху: Здание, Этаж, Помещение, Точек, «Обновить» и
+    @details Панель сверху: Здание, Этаж, Помещение, Точек, «Обновить»,
     выпадающее меню «Действия» («Тепловая карта», «Эталон класса»,
-    «Исследование…»), справа — строка информации. Под ней — полотно
+    «Исследование…») и «Справка», справа — строка информации. Под ней — полотно
     matplotlib с панелью навигации. Команды назначает контроллер через bind_*().
     """
 
@@ -68,6 +68,8 @@ class MainView(View):
         for label in self.ACTIONS:
             self.actions_menu.add_command(label=label)
         self.btn_actions["menu"] = self.actions_menu
+        ## @brief Кнопка «Справка».
+        self.btn_help = self.add_button(bar, "Справка", None, padx=4)
 
         ## @brief Текст строки информации справа.
         self.info_var = tk.StringVar()
@@ -99,15 +101,17 @@ class MainView(View):
         self.space_box.bind("<<ComboboxSelected>>", cb)
 
     def bind_buttons(self, refresh: Callable, heatmap: Callable, prototype: Callable,
-                     research: Callable) -> None:
+                     research: Callable, help_: Callable) -> None:
         """!
-        @brief Команды кнопки «Обновить» и пунктов меню «Действия».
+        @brief Команды кнопок «Обновить», «Справка» и пунктов меню «Действия».
         @param refresh «Обновить».
         @param heatmap «Тепловая карта».
         @param prototype «Эталон класса».
         @param research «Исследование…».
+        @param help_ «Справка».
         """
         self.btn_refresh.configure(command=refresh)
+        self.btn_help.configure(command=help_)
         for i, cmd in enumerate((heatmap, prototype, research)):
             self.actions_menu.entryconfigure(i, command=cmd)
 

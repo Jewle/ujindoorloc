@@ -9,10 +9,6 @@
   наружу отдаёт значения виджетов и «крючки» для команд;
 - Controller связывает их: подписывается на события модели, вешает команды
   на кнопки вида, вызывает библиотеки отрисовки и вычислений.
-
-Помощники View (панель, кнопки, списки, полотно matplotlib) создают ровно те
-же ttk-виджеты с теми же параметрами, что и исходный floor_point_viewer.py,
-поэтому внешний вид окон не меняется.
 """
 
 import tkinter as tk
@@ -71,8 +67,8 @@ class FigurePanel:
     """!
     @brief Полотно matplotlib с панелью навигации внутри Tk-контейнера.
 
-    @details Повторяет связку из исходного viewer: ttk.Frame, Figure,
-    FigureCanvasTkAgg, NavigationToolbar2Tk снизу, полотно сверху.
+    @details ttk.Frame, Figure, FigureCanvasTkAgg, NavigationToolbar2Tk снизу,
+    полотно сверху.
     """
 
     def __init__(self, master: tk.Misc, figsize=(8, 6), dpi: int = 100,

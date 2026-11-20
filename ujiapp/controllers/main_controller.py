@@ -15,6 +15,7 @@ from ..points import FloorPointsPlotter, PointsScene
 from ..views.main_view import MainView
 from .detail_controller import DetailController
 from .heatmap_controller import HeatmapController
+from .help_controller import HelpController
 from .prototype_controller import PrototypeController
 from .research_controller import ResearchController
 
@@ -23,13 +24,12 @@ class MainController(Controller):
     """!
     @brief Связывает ViewerModel, MainView и библиотеку points.
 
-    @details Поведение совпадает с классом Viewer исходного
-    floor_point_viewer.py: смена здания обновляет этажи и помещения, смена
+    @details Смена здания обновляет этажи и помещения, смена
     этажа — помещения, любой выбор перерисовывает карту; клик по точке
     открывает окно вектора RSSI; «Тепловая карта» (меню «Действия») открывает (или поднимает)
     окно тепловой карты, которое следует за выбором класса. Кнопка «Эталон
     класса» открывает график среднего вектора класса, «Исследование…» —
-    окно SVD/Фишера/эталонов.
+    окно SVD/Фишера/эталонов, «Справка» — окно справки оператора.
     """
 
     def __init__(self, model: ViewerModel, view: MainView):
@@ -49,12 +49,14 @@ class MainController(Controller):
         self.research: Optional[ResearchController] = None
         ## @brief Модель исследования (живёт дольше окна, хранит отчёт).
         self.research_model: Optional[ResearchModel] = None
+        ## @brief Контроллер окна справки (если открыто).
+        self.help: Optional[HelpController] = None
 
         view.bind_building(self._on_building_change)
         view.bind_floor(self._on_floor_change)
         view.bind_space(lambda e: self.redraw())
         view.bind_buttons(self.redraw, self.open_heatmap, self.open_prototype,
-                          self.open_research)
+                          self.open_research, self.open_help)
         view.panel.connect("pick_event", self._on_pick)
 
         self._refresh_floor_list()
@@ -187,6 +189,15 @@ class MainController(Controller):
         if self.research_model is None:
             self.research_model = ResearchModel(self.model.ds)
         self.research = ResearchController.open(self.research_model, self.view.window)
+
+    def open_help(self) -> None:
+        """!
+        @brief Открывает окно справки или поднимает уже открытое.
+        """
+        if self.help is not None and self.help.view.exists():
+            self.help.view.lift()
+            return
+        self.help = HelpController.open(self.view.window)
 
     def _on_pick(self, event) -> None:
         """!

@@ -4,12 +4,11 @@
 @file main.py
 @brief Точка входа исследовательской программы UJIndoorLoc.
 
-@details Запуск окна (как раньше floor_point_viewer.py):
+@details Запуск окна:
 @code
 python3 main.py
 @endcode
-Консольный прогон исследования без окон (вывод как у
-uji_svd_ap_selection.py без проверки по USERID плюс раздел эталонов):
+Консольный прогон исследования без окон:
 @code
 python3 main.py --cli
 @endcode
