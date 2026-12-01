@@ -76,7 +76,9 @@ class RoomsController(Controller):
             self.view.set_status("В файле нет столбца SPACEID")
         else:
             self.view.set_status(f"Здание {m.building}, этаж {m.floor}: "
-                                 f"комнат {m.space_ids.size}, измерений {n_floor}")
+                                 f"комнат {m.space_ids.size}, "
+                                 f"точек {int(m.space_points.sum())}, "
+                                 f"измерений {n_floor}")
         self._show_rooms()
 
     # ---------------------------- сортировка -----------------------------

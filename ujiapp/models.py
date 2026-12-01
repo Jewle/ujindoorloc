@@ -169,8 +169,8 @@ class RoomsModel(Model):
     @brief Состояние окна «Комнаты».
 
     @details Выбор: здание, этаж (= класс), помещение и одно измерение в
-    нём. Помещения этажа хранятся вместе с числом измерений и выводятся в
-    выбранном порядке сортировки.
+    нём. Помещения этажа хранятся вместе с числом измерений и числом разных
+    точек (пар координат) и выводятся в выбранном порядке сортировки.
     """
 
     ## @brief Подписи режимов сортировки помещений.
@@ -198,6 +198,8 @@ class RoomsModel(Model):
         self.space_ids = np.array([], dtype=np.int64)
         ## @brief Число измерений в каждом помещении.
         self.space_counts = np.array([], dtype=np.int64)
+        ## @brief Число разных точек (пар координат) в каждом помещении.
+        self.space_points = np.array([], dtype=np.int64)
         ## @brief Выбранное помещение.
         self.space: Optional[int] = None
         self.select_class(self.building, self.floor)
@@ -221,10 +223,13 @@ class RoomsModel(Model):
         if not self.has_spaces():
             self.space_ids = np.array([], dtype=np.int64)
             self.space_counts = np.array([], dtype=np.int64)
+            self.space_points = np.array([], dtype=np.int64)
             return
         idx = self.floor_indices()
         spaces = self.ds.column_values(idx, self.ds.cols.space)
         self.space_ids, self.space_counts = RoomStatistics.counts(spaces)
+        x, y = self.ds.coords(idx)
+        self.space_points = RoomStatistics.point_counts(spaces, x, y, self.space_ids)
 
     def select_space(self, space: Optional[int]) -> None:
         """!
@@ -256,13 +261,14 @@ class RoomsModel(Model):
         """
         return self.viewer.class_title(self.building, self.floor)
 
-    def rooms(self) -> List[Tuple[int, int]]:
+    def rooms(self) -> List[Tuple[int, int, int]]:
         """!
         @brief Помещения этажа в порядке сортировки.
-        @return Список пар (SPACEID, число измерений).
+        @return Список троек (SPACEID, число измерений, число точек).
         """
         order = RoomStatistics.order(self.space_ids, self.space_counts, self.sort_mode)
-        return [(int(self.space_ids[i]), int(self.space_counts[i])) for i in order]
+        return [(int(self.space_ids[i]), int(self.space_counts[i]),
+                 int(self.space_points[i])) for i in order]
 
     def room_indices(self) -> np.ndarray:
         """!
@@ -276,13 +282,15 @@ class RoomsModel(Model):
     def measurement_rows(self) -> List[Tuple]:
         """!
         @brief Строки таблицы измерений выбранного помещения.
-        @return Список кортежей (номер записи, положение, USERID, PHONEID,
-        время, число видимых WAP). Отсутствующие поля — «—».
+        @return Список кортежей (номер записи, номер точки в помещении,
+        положение, USERID, PHONEID, время, число видимых WAP). Отсутствующие
+        поля — «—».
         """
         idx = self.room_indices()
         if not idx.size:
             return []
         seen = RssiMath.detected_counts(self.ds.rssi(idx), config.NOT_DETECTED)
+        point = RoomStatistics.point_numbers(*self.ds.coords(idx))
         cols = {n: self.ds.meta_column(n) for n in
                 ("RELATIVEPOSITION", "USERID", "PHONEID", "TIMESTAMP")}
         vals = {n: (self.ds.column_values(idx, c) if c is not None else None)
@@ -296,7 +304,8 @@ class RoomsModel(Model):
             phone = "—" if vals["PHONEID"] is None else int(vals["PHONEID"][k])
             stamp = ("—" if vals["TIMESTAMP"] is None
                      else self.format_time(vals["TIMESTAMP"][k]))
-            out.append((int(row), relpos, user, phone, stamp, int(seen[k])))
+            out.append((int(row), int(point[k]), relpos, user, phone, stamp,
+                        int(seen[k])))
         return out
 
     @staticmethod

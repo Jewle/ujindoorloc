@@ -11,8 +11,8 @@
   нормирование по энергии;
 - RssiStatistics — статистики для тепловых карт: доля обнаружения WAP,
   средний RSSI по обнаружениям, порядок столбцов;
-- RoomStatistics — число измерений в каждом помещении и порядок помещений
-  в списке;
+- RoomStatistics — число измерений и разных точек в каждом помещении,
+  номера точек и порядок помещений в списке;
 - Geometry — геометрия рамки выделенной комнаты;
 - SvdSubspace — ортонормированный базис одного класса через SVD и энергия
   проекции на него;
@@ -196,7 +196,7 @@ class RssiStatistics:
 
 class RoomStatistics:
     """!
-    @brief Число измерений по помещениям (SPACEID) и порядок их вывода.
+    @brief Число измерений и точек по помещениям (SPACEID) и порядок их вывода.
     """
 
     ## @brief Режимы сортировки помещений.
@@ -211,6 +211,40 @@ class RoomStatistics:
         """
         ids, cnt = np.unique(np.asarray(spaces, dtype=np.int64), return_counts=True)
         return ids, cnt
+
+    @staticmethod
+    def point_counts(spaces: np.ndarray, x: np.ndarray, y: np.ndarray,
+                     ids: np.ndarray) -> np.ndarray:
+        """!
+        @brief Число разных точек (пар координат) в каждом помещении.
+        @param spaces SPACEID каждого измерения этажа.
+        @param x LONGITUDE каждого измерения.
+        @param y LATITUDE каждого измерения.
+        @param ids Номера помещений (как в counts()).
+        @return Вектор длины len(ids).
+        """
+        keys = np.column_stack([np.asarray(spaces, dtype=float), x, y])
+        uniq = np.unique(keys, axis=0)
+        sp, n = np.unique(uniq[:, 0].astype(np.int64), return_counts=True)
+        out = np.zeros(len(ids), dtype=np.int64)
+        out[np.searchsorted(ids, sp)] = n
+        return out
+
+    @staticmethod
+    def point_numbers(x: np.ndarray, y: np.ndarray) -> np.ndarray:
+        """!
+        @brief Номер точки для каждого измерения одного помещения.
+        @details Точки нумеруются с 1 в порядке первого появления пары
+        координат.
+        @param x LONGITUDE измерений.
+        @param y LATITUDE измерений.
+        @return Целочисленный вектор той же длины.
+        """
+        _, first, inv = np.unique(np.column_stack([x, y]), axis=0,
+                                  return_index=True, return_inverse=True)
+        rank = np.empty(first.size, dtype=np.int64)
+        rank[np.argsort(first)] = np.arange(1, first.size + 1)
+        return rank[np.asarray(inv).ravel()]
 
     @staticmethod
     def order(ids: np.ndarray, counts: np.ndarray, mode: str) -> np.ndarray:

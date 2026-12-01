@@ -17,12 +17,13 @@ class RoomsView(View):
 
     @details Панель сверху: Здание, Этаж, Сортировка, справа — номер класса.
     Ниже три таблицы слева направо: помещения этажа (SPACEID, число
-    измерений), измерения выбранного помещения, точки доступа выбранного
+    измерений, число точек), измерения выбранного помещения, точки доступа выбранного
     измерения с переключателем «видимые» / «все 520» под ней. Внизу строка состояния.
     """
 
     ## @brief Столбцы таблицы измерений: (ключ, заголовок, ширина, выравнивание).
     MEAS_COLUMNS = (("row", "Запись", 70, "e"),
+                    ("point", "Точка", 55, "center"),
                     ("relpos", "Положение", 80, "center"),
                     ("user", "USERID", 60, "center"),
                     ("phone", "PHONEID", 65, "center"),
@@ -37,7 +38,7 @@ class RoomsView(View):
         @param buildings Список зданий.
         @param sort_labels Подписи режимов сортировки помещений.
         """
-        super().__init__(master, "UJIndoorLoc — комнаты", "1180x660")
+        super().__init__(master, "UJIndoorLoc — комнаты", "1260x660")
         bar = self.make_bar()
 
         self.add_label(bar, "Здание:")
@@ -75,7 +76,8 @@ class RoomsView(View):
         ttk.Label(rooms, textvariable=self.rooms_title).pack(side=tk.TOP, anchor="w")
         ## @brief Таблица помещений.
         self.rooms_tree = self._make_tree(
-            rooms, (("space", "SPACEID", 80, "e"), ("count", "Измерений", 90, "e")))
+            rooms, (("space", "SPACEID", 70, "e"), ("count", "Измерений", 80, "e"),
+                    ("points", "Точек", 60, "e")))
         panes.add(rooms, weight=1)
 
         meas = ttk.Frame(panes)
@@ -274,12 +276,12 @@ class RoomsView(View):
             kw = {"tags": (tags[i],)} if tags is not None else {}
             tree.insert("", "end", values=values, **kw)
 
-    def fill_rooms(self, title: str, rooms: Sequence[Tuple[int, int]],
+    def fill_rooms(self, title: str, rooms: Sequence[Tuple[int, int, int]],
                    select: Optional[int] = None) -> None:
         """!
         @brief Заполняет таблицу помещений.
         @param title Заголовок над таблицей.
-        @param rooms Пары (SPACEID, число измерений).
+        @param rooms Тройки (SPACEID, число измерений, число точек).
         @param select SPACEID строки, которую выделить, или None.
         """
         self.rooms_title.set(title)
