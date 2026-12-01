@@ -38,7 +38,7 @@ class RoomsView(View):
         @param buildings Список зданий.
         @param sort_labels Подписи режимов сортировки помещений.
         """
-        super().__init__(master, "UJIndoorLoc — комнаты", "1260x660")
+        super().__init__(master, "UJIndoorLoc — комнаты", "1400x680")
         bar = self.make_bar()
 
         self.add_label(bar, "Здание:")
@@ -106,7 +106,8 @@ class RoomsView(View):
         self.rb_all.pack(side=tk.LEFT, padx=(10, 0))
         ## @brief Таблица WAP / RSSI.
         self.wap_tree = self._make_tree(
-            waps, (("wap", "WAP", 110, "w"), ("rssi", "RSSI, дБм", 90, "center")))
+            waps, (("wap", "WAP", 80, "w"), ("rssi", "RSSI, дБм", 75, "e"),
+                   ("unit", "[0, 1]", 65, "e"), ("norm", "Нормир.", 65, "e")))
         self.wap_tree.tag_configure("nd", foreground="#999999")
         panes.add(waps, weight=2)
 
@@ -311,12 +312,13 @@ class RoomsView(View):
         if items:
             self.meas_tree.selection_set(items[0])
 
-    def fill_waps(self, title: str, items: Sequence[Tuple[str, object, bool]]) -> None:
+    def fill_waps(self, title: str, items: Sequence[Tuple]) -> None:
         """!
         @brief Заполняет таблицу точек доступа.
         @param title Заголовок над таблицей.
-        @param items Тройки (имя WAP, значение, виден ли).
+        @param items Кортежи (имя WAP, сырой RSSI, [0, 1], нормированное,
+        виден ли).
         """
         self.wap_title.set(title)
-        self._fill(self.wap_tree, [(n, v) for n, v, _ in items],
-                   ["det" if vis else "nd" for _, _, vis in items])
+        self._fill(self.wap_tree, [it[:-1] for it in items],
+                   ["det" if it[-1] else "nd" for it in items])
