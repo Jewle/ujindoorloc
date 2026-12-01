@@ -21,7 +21,7 @@ from typing import Iterator, List, Optional, Tuple
 import numpy as np
 
 from . import config
-from .data import UjiDataLoader, UjiDataset
+from .data import RssiNormalizer, UjiDataLoader, UjiDataset
 from .math_core import RoomStatistics, RssiMath
 from .mvc import Model
 from .research import ExperimentConfig, ExperimentReport, ExperimentRunner
@@ -202,6 +202,8 @@ class RoomsModel(Model):
         self.space_points = np.array([], dtype=np.int64)
         ## @brief Выбранное помещение.
         self.space: Optional[int] = None
+        ## @brief Перевод RSSI в [0, 1] и нормирование вектора.
+        self.normalizer = RssiNormalizer()
         self.select_class(self.building, self.floor)
 
     # ---------------------------- выбор -----------------------------------
@@ -321,21 +323,28 @@ class RoomsModel(Model):
         except (ValueError, OverflowError, OSError):
             return str(value)
 
-    def wap_items(self, row: int, only_visible: bool) -> List[Tuple[str, object, bool]]:
+    def wap_items(self, row: int, only_visible: bool) -> List[Tuple]:
         """!
         @brief Точки доступа одного измерения для таблицы WAP.
+        @details Три вида значения: сырой RSSI из файла (дБм, 100 — не
+        видна); перевод в [0, 1] (100 -> -105 дБм -> 0, 0 дБм -> 1);
+        нормированный вектор — [0, 1], делённый на длину всего вектора
+        из 520 значений (как в исследовании).
         @param row Номер записи.
         @param only_visible True — только видимые (RSSI ≠ 100), False — все 520.
-        @return Тройки (имя WAP, значение или «—», видна ли).
+        @return Кортежи (имя WAP, сырой RSSI, [0, 1], нормированное, видна ли).
         """
-        vals = self.ds.rssi(np.array([row]))[0].astype(np.int64)
+        raw = self.ds.rssi(np.array([row]))
+        unit = self.normalizer.unit(raw)[0]
+        norm = self.normalizer.full(raw)[0]
+        vals = raw[0].astype(np.int64)
         order = RssiMath.detected_order(vals, config.NOT_DETECTED,
                                         include_missing=not only_visible)
         items = []
         for j in order:
             v = int(vals[j])
-            vis = v != config.NOT_DETECTED
-            items.append((self.ds.wap_cols[j], v if vis else "—", vis))
+            items.append((self.ds.wap_cols[j], v, f"{unit[j]:.4f}", f"{norm[j]:.4f}",
+                          v != config.NOT_DETECTED))
         return items
 
     def visible_count(self, row: int) -> int:
