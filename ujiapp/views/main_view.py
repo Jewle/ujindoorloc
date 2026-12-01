@@ -18,12 +18,12 @@ class MainView(View):
 
     @details Панель сверху: Здание, Этаж, Помещение, Точек, «Обновить»,
     выпадающее меню «Действия» («Тепловая карта», «Эталон класса»,
-    «Исследование…») и «Справка», справа — строка информации. Под ней — полотно
+    «Комнаты», «Исследование…») и «Справка», справа — строка информации. Под ней — полотно
     matplotlib с панелью навигации. Команды назначает контроллер через bind_*().
     """
 
     ## @brief Пункты меню «Действия» по порядку.
-    ACTIONS = ("Тепловая карта", "Эталон класса", "Исследование…")
+    ACTIONS = ("Тепловая карта", "Эталон класса", "Комнаты", "Исследование…")
 
     def __init__(self, buildings: Sequence[int]):
         """!
@@ -63,7 +63,7 @@ class MainView(View):
         ## @brief Кнопка выпадающего меню «Действия».
         self.btn_actions = ttk.Menubutton(bar, text="Действия")
         self.btn_actions.pack(side=tk.LEFT, padx=4)
-        ## @brief Меню «Действия»: тепловая карта, эталон класса, исследование.
+        ## @brief Меню «Действия»: тепловая карта, эталон класса, комнаты, исследование.
         self.actions_menu = tk.Menu(self.btn_actions, tearoff=False)
         for label in self.ACTIONS:
             self.actions_menu.add_command(label=label)
@@ -101,18 +101,19 @@ class MainView(View):
         self.space_box.bind("<<ComboboxSelected>>", cb)
 
     def bind_buttons(self, refresh: Callable, heatmap: Callable, prototype: Callable,
-                     research: Callable, help_: Callable) -> None:
+                     rooms: Callable, research: Callable, help_: Callable) -> None:
         """!
         @brief Команды кнопок «Обновить», «Справка» и пунктов меню «Действия».
         @param refresh «Обновить».
         @param heatmap «Тепловая карта».
         @param prototype «Эталон класса».
+        @param rooms «Комнаты».
         @param research «Исследование…».
         @param help_ «Справка».
         """
         self.btn_refresh.configure(command=refresh)
         self.btn_help.configure(command=help_)
-        for i, cmd in enumerate((heatmap, prototype, research)):
+        for i, cmd in enumerate((heatmap, prototype, rooms, research)):
             self.actions_menu.entryconfigure(i, command=cmd)
 
     # --------------------------- значения ---------------------------------
