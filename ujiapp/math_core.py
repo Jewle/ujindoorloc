@@ -11,6 +11,8 @@
   нормирование по энергии;
 - RssiStatistics — статистики для тепловых карт: доля обнаружения WAP,
   средний RSSI по обнаружениям, порядок столбцов;
+- RoomStatistics — число измерений в каждом помещении и порядок помещений
+  в списке;
 - Geometry — геометрия рамки выделенной комнаты;
 - SvdSubspace — ортонормированный базис одного класса через SVD и энергия
   проекции на него;
@@ -190,6 +192,43 @@ class RssiStatistics:
         starts = np.r_[0, np.flatnonzero(labels[1:] != labels[:-1]) + 1]
         ends = np.r_[starts[1:], labels.size]
         return starts, ends
+
+
+class RoomStatistics:
+    """!
+    @brief Число измерений по помещениям (SPACEID) и порядок их вывода.
+    """
+
+    ## @brief Режимы сортировки помещений.
+    SORT_MODES = ("space", "count_desc", "count_asc")
+
+    @staticmethod
+    def counts(spaces: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+        """!
+        @brief Число измерений в каждом помещении.
+        @param spaces SPACEID каждого измерения этажа.
+        @return Пара (номера помещений по возрастанию, число измерений).
+        """
+        ids, cnt = np.unique(np.asarray(spaces, dtype=np.int64), return_counts=True)
+        return ids, cnt
+
+    @staticmethod
+    def order(ids: np.ndarray, counts: np.ndarray, mode: str) -> np.ndarray:
+        """!
+        @brief Порядок вывода помещений.
+        @details "space" — по номеру помещения; "count_desc" — по убыванию
+        числа измерений; "count_asc" — по возрастанию. При равном числе
+        измерений помещения идут по номеру.
+        @param ids Номера помещений.
+        @param counts Число измерений в каждом.
+        @param mode Режим из SORT_MODES.
+        @return Массив индексов в ids.
+        """
+        if mode == "count_desc":
+            return np.lexsort((ids, -counts))
+        if mode == "count_asc":
+            return np.lexsort((ids, counts))
+        return np.argsort(ids, kind="stable")
 
 
 class Geometry:

@@ -18,6 +18,7 @@ from .heatmap_controller import HeatmapController
 from .help_controller import HelpController
 from .prototype_controller import PrototypeController
 from .research_controller import ResearchController
+from .rooms_controller import RoomsController
 
 
 class MainController(Controller):
@@ -28,7 +29,8 @@ class MainController(Controller):
     этажа — помещения, любой выбор перерисовывает карту; клик по точке
     открывает окно вектора RSSI; «Тепловая карта» (меню «Действия») открывает (или поднимает)
     окно тепловой карты, которое следует за выбором класса. Кнопка «Эталон
-    класса» открывает график среднего вектора класса, «Исследование…» —
+    класса» открывает график среднего вектора класса, «Комнаты» — окно
+    помещений этажа и их измерений, «Исследование…» —
     окно SVD/Фишера/эталонов, «Справка» — окно справки оператора.
     """
 
@@ -45,6 +47,8 @@ class MainController(Controller):
         self.heatmap: Optional[HeatmapController] = None
         ## @brief Контроллер окна эталона (если открыто).
         self.prototype: Optional[PrototypeController] = None
+        ## @brief Контроллер окна «Комнаты» (если открыто).
+        self.rooms: Optional[RoomsController] = None
         ## @brief Контроллер окна исследования (если открыто).
         self.research: Optional[ResearchController] = None
         ## @brief Модель исследования (живёт дольше окна, хранит отчёт).
@@ -56,7 +60,7 @@ class MainController(Controller):
         view.bind_floor(self._on_floor_change)
         view.bind_space(lambda e: self.redraw())
         view.bind_buttons(self.redraw, self.open_heatmap, self.open_prototype,
-                          self.open_research, self.open_help)
+                          self.open_rooms, self.open_research, self.open_help)
         view.panel.connect("pick_event", self._on_pick)
 
         self._refresh_floor_list()
@@ -178,6 +182,16 @@ class MainController(Controller):
             self.prototype.refresh()
             return
         self.prototype = PrototypeController.open(self)
+
+    def open_rooms(self) -> None:
+        """!
+        @brief Открывает окно «Комнаты» или поднимает уже открытое.
+        """
+        self.sync_selection()
+        if self.rooms is not None and self.rooms.view.exists():
+            self.rooms.view.lift()
+            return
+        self.rooms = RoomsController.open(self)
 
     def open_research(self) -> None:
         """!

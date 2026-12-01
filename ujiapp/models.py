@@ -7,18 +7,22 @@
 - ViewerModel — датасет, текущий выбор (здание, этаж, помещение, лимит
   точек), случайная выборка точек и список классов. События:
   "redrawn" — главное окно перерисовано (heatmap следует за ним).
+- RoomsModel — окно «Комнаты»: помещения этажа с числом измерений,
+  измерения выбранного помещения и вектор RSSI выбранного измерения.
 - ResearchModel — параметры исследования, ход выполнения и результат.
   События: "started", "log" (line=…), "finished" (report=…), "failed" (error=…).
 """
 
 import threading
 import queue
+from datetime import datetime, timezone
 from typing import Iterator, List, Optional, Tuple
 
 import numpy as np
 
 from . import config
 from .data import UjiDataLoader, UjiDataset
+from .math_core import RoomStatistics, RssiMath
 from .mvc import Model
 from .research import ExperimentConfig, ExperimentReport, ExperimentRunner
 
@@ -158,6 +162,181 @@ class ViewerModel(Model):
         @brief Сообщает подписчикам, что главное окно перерисовано.
         """
         self.emit("redrawn")
+
+
+class RoomsModel(Model):
+    """!
+    @brief Состояние окна «Комнаты».
+
+    @details Выбор: здание, этаж (= класс), помещение и одно измерение в
+    нём. Помещения этажа хранятся вместе с числом измерений и выводятся в
+    выбранном порядке сортировки.
+    """
+
+    ## @brief Подписи режимов сортировки помещений.
+    SORT_LABELS = {"space": "по номеру",
+                   "count_desc": "по числу измерений, больше сначала",
+                   "count_asc": "по числу измерений, меньше сначала"}
+
+    def __init__(self, viewer: ViewerModel):
+        """!
+        @brief Создаёт модель для класса, выбранного в главном окне.
+        @param viewer Модель главного окна (датасет и список классов).
+        """
+        super().__init__()
+        ## @brief Модель главного окна.
+        self.viewer = viewer
+        ## @brief Датасет.
+        self.ds = viewer.ds
+        ## @brief Текущее здание.
+        self.building: int = viewer.building
+        ## @brief Текущий этаж.
+        self.floor: int = viewer.floor
+        ## @brief Режим сортировки помещений.
+        self.sort_mode: str = "space"
+        ## @brief Номера помещений этажа (по возрастанию).
+        self.space_ids = np.array([], dtype=np.int64)
+        ## @brief Число измерений в каждом помещении.
+        self.space_counts = np.array([], dtype=np.int64)
+        ## @brief Выбранное помещение.
+        self.space: Optional[int] = None
+        self.select_class(self.building, self.floor)
+
+    # ---------------------------- выбор -----------------------------------
+    def has_spaces(self) -> bool:
+        """!
+        @brief Есть ли в файле столбец SPACEID.
+        @return True, если есть.
+        """
+        return self.ds.cols.space is not None
+
+    def select_class(self, building: int, floor: int) -> None:
+        """!
+        @brief Выбирает здание и этаж и пересчитывает помещения.
+        @param building BUILDINGID.
+        @param floor FLOOR.
+        """
+        self.building, self.floor = int(building), int(floor)
+        self.space = None
+        if not self.has_spaces():
+            self.space_ids = np.array([], dtype=np.int64)
+            self.space_counts = np.array([], dtype=np.int64)
+            return
+        idx = self.floor_indices()
+        spaces = self.ds.column_values(idx, self.ds.cols.space)
+        self.space_ids, self.space_counts = RoomStatistics.counts(spaces)
+
+    def select_space(self, space: Optional[int]) -> None:
+        """!
+        @brief Выбирает помещение.
+        @param space SPACEID или None.
+        """
+        self.space = None if space is None else int(space)
+
+    def set_sort(self, mode: str) -> None:
+        """!
+        @brief Режим сортировки помещений.
+        @param mode Ключ из SORT_LABELS.
+        """
+        if mode in self.SORT_LABELS:
+            self.sort_mode = mode
+
+    # ---------------------------- данные ----------------------------------
+    def floor_indices(self) -> np.ndarray:
+        """!
+        @brief Все измерения текущего этажа.
+        @return Номера строк.
+        """
+        return self.ds.floor_indices(self.building, self.floor)
+
+    def class_title(self) -> str:
+        """!
+        @brief Подпись текущего класса «Класс k/13: здание b, этаж f».
+        @return Строка.
+        """
+        return self.viewer.class_title(self.building, self.floor)
+
+    def rooms(self) -> List[Tuple[int, int]]:
+        """!
+        @brief Помещения этажа в порядке сортировки.
+        @return Список пар (SPACEID, число измерений).
+        """
+        order = RoomStatistics.order(self.space_ids, self.space_counts, self.sort_mode)
+        return [(int(self.space_ids[i]), int(self.space_counts[i])) for i in order]
+
+    def room_indices(self) -> np.ndarray:
+        """!
+        @brief Измерения выбранного помещения.
+        @return Номера строк; пусто, если помещение не выбрано.
+        """
+        if self.space is None or not self.has_spaces():
+            return np.array([], dtype=int)
+        return self.ds.room_indices(self.building, self.floor, self.space)
+
+    def measurement_rows(self) -> List[Tuple]:
+        """!
+        @brief Строки таблицы измерений выбранного помещения.
+        @return Список кортежей (номер записи, положение, USERID, PHONEID,
+        время, число видимых WAP). Отсутствующие поля — «—».
+        """
+        idx = self.room_indices()
+        if not idx.size:
+            return []
+        seen = RssiMath.detected_counts(self.ds.rssi(idx), config.NOT_DETECTED)
+        cols = {n: self.ds.meta_column(n) for n in
+                ("RELATIVEPOSITION", "USERID", "PHONEID", "TIMESTAMP")}
+        vals = {n: (self.ds.column_values(idx, c) if c is not None else None)
+                for n, c in cols.items()}
+        out = []
+        for k, row in enumerate(idx):
+            relpos = ("—" if vals["RELATIVEPOSITION"] is None else
+                      config.RELPOS_SHORT.get(int(vals["RELATIVEPOSITION"][k]),
+                                              str(vals["RELATIVEPOSITION"][k])))
+            user = "—" if vals["USERID"] is None else int(vals["USERID"][k])
+            phone = "—" if vals["PHONEID"] is None else int(vals["PHONEID"][k])
+            stamp = ("—" if vals["TIMESTAMP"] is None
+                     else self.format_time(vals["TIMESTAMP"][k]))
+            out.append((int(row), relpos, user, phone, stamp, int(seen[k])))
+        return out
+
+    @staticmethod
+    def format_time(value) -> str:
+        """!
+        @brief Время измерения из UNIX-времени.
+        @param value Секунды от 1970-01-01 UTC.
+        @return «ГГГГ-ММ-ДД чч:мм:сс» (UTC) или исходное значение строкой.
+        """
+        try:
+            return datetime.fromtimestamp(int(value), timezone.utc).strftime(
+                "%Y-%m-%d %H:%M:%S")
+        except (ValueError, OverflowError, OSError):
+            return str(value)
+
+    def wap_items(self, row: int, only_visible: bool) -> List[Tuple[str, object, bool]]:
+        """!
+        @brief Точки доступа одного измерения для таблицы WAP.
+        @param row Номер записи.
+        @param only_visible True — только видимые (RSSI ≠ 100), False — все 520.
+        @return Тройки (имя WAP, значение или «—», видна ли).
+        """
+        vals = self.ds.rssi(np.array([row]))[0].astype(np.int64)
+        order = RssiMath.detected_order(vals, config.NOT_DETECTED,
+                                        include_missing=not only_visible)
+        items = []
+        for j in order:
+            v = int(vals[j])
+            vis = v != config.NOT_DETECTED
+            items.append((self.ds.wap_cols[j], v if vis else "—", vis))
+        return items
+
+    def visible_count(self, row: int) -> int:
+        """!
+        @brief Число видимых WAP в измерении.
+        @param row Номер записи.
+        @return Число WAP с RSSI ≠ 100.
+        """
+        vals = self.ds.rssi(np.array([row]))
+        return int(RssiMath.detected_counts(vals, config.NOT_DETECTED)[0])
 
 
 class ResearchModel(Model):
