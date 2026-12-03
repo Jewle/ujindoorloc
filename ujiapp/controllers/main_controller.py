@@ -9,11 +9,12 @@ from typing import Optional
 import numpy as np
 
 from .. import config
-from ..models import ResearchModel, ViewerModel
+from ..models import FnnModel, ResearchModel, ViewerModel
 from ..mvc import Controller
 from ..points import FloorPointsPlotter, PointsScene
 from ..views.main_view import MainView
 from .detail_controller import DetailController
+from .fnn_controller import FnnController
 from .heatmap_controller import HeatmapController
 from .help_controller import HelpController
 from .prototype_controller import PrototypeController
@@ -31,7 +32,8 @@ class MainController(Controller):
     окно тепловой карты, которое следует за выбором класса. Кнопка «Эталон
     класса» открывает график среднего вектора класса, «Комнаты» — окно
     помещений этажа и их измерений, «Исследование…» —
-    окно SVD/Фишера/эталонов, «Справка» — окно справки оператора.
+    окно SVD/Фишера/эталонов, «БНС» — окно локализации (класс через SVD,
+    зона через БНС), «Справка» — окно справки оператора.
     """
 
     def __init__(self, model: ViewerModel, view: MainView):
@@ -53,6 +55,10 @@ class MainController(Controller):
         self.research: Optional[ResearchController] = None
         ## @brief Модель исследования (живёт дольше окна, хранит отчёт).
         self.research_model: Optional[ResearchModel] = None
+        ## @brief Контроллер окна «БНС» (если открыто).
+        self.fnn: Optional[FnnController] = None
+        ## @brief Модель окна «БНС» (живёт дольше окна, хранит отчёт).
+        self.fnn_model: Optional[FnnModel] = None
         ## @brief Контроллер окна справки (если открыто).
         self.help: Optional[HelpController] = None
 
@@ -60,7 +66,8 @@ class MainController(Controller):
         view.bind_floor(self._on_floor_change)
         view.bind_space(lambda e: self.redraw())
         view.bind_buttons(self.redraw, self.open_heatmap, self.open_prototype,
-                          self.open_rooms, self.open_research, self.open_help)
+                          self.open_rooms, self.open_research, self.open_fnn,
+                          self.open_help)
         view.panel.connect("pick_event", self._on_pick)
 
         self._refresh_floor_list()
@@ -203,6 +210,17 @@ class MainController(Controller):
         if self.research_model is None:
             self.research_model = ResearchModel(self.model.ds)
         self.research = ResearchController.open(self.research_model, self.view.window)
+
+    def open_fnn(self) -> None:
+        """!
+        @brief Открывает окно «БНС» или поднимает уже открытое.
+        """
+        if self.fnn is not None and self.fnn.view.exists():
+            self.fnn.view.lift()
+            return
+        if self.fnn_model is None:
+            self.fnn_model = FnnModel(self.model.ds)
+        self.fnn = FnnController.open(self.fnn_model, self.view.window)
 
     def open_help(self) -> None:
         """!

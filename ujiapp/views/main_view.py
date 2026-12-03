@@ -18,7 +18,7 @@ class MainView(View):
 
     @details Панель сверху: Здание, Этаж, Помещение, Точек, «Обновить»,
     выпадающее меню «Действия» («Тепловая карта», «Эталон класса»,
-    «Комнаты», «Исследование…») и «Справка», справа — строка информации. Под ней — полотно
+    «Комнаты», «Исследование…»), «БНС» и «Справка», справа — строка информации. Под ней — полотно
     matplotlib с панелью навигации. Команды назначает контроллер через bind_*().
     """
 
@@ -68,6 +68,8 @@ class MainView(View):
         for label in self.ACTIONS:
             self.actions_menu.add_command(label=label)
         self.btn_actions["menu"] = self.actions_menu
+        ## @brief Кнопка окна «БНС».
+        self.btn_fnn = self.add_button(bar, "БНС", None, padx=4)
         ## @brief Кнопка «Справка».
         self.btn_help = self.add_button(bar, "Справка", None, padx=4)
 
@@ -101,17 +103,20 @@ class MainView(View):
         self.space_box.bind("<<ComboboxSelected>>", cb)
 
     def bind_buttons(self, refresh: Callable, heatmap: Callable, prototype: Callable,
-                     rooms: Callable, research: Callable, help_: Callable) -> None:
+                     rooms: Callable, research: Callable, fnn: Callable,
+                     help_: Callable) -> None:
         """!
-        @brief Команды кнопок «Обновить», «Справка» и пунктов меню «Действия».
+        @brief Команды кнопок «Обновить», «БНС», «Справка» и пунктов меню «Действия».
         @param refresh «Обновить».
         @param heatmap «Тепловая карта».
         @param prototype «Эталон класса».
         @param rooms «Комнаты».
         @param research «Исследование…».
+        @param fnn «БНС».
         @param help_ «Справка».
         """
         self.btn_refresh.configure(command=refresh)
+        self.btn_fnn.configure(command=fnn)
         self.btn_help.configure(command=help_)
         for i, cmd in enumerate((heatmap, prototype, rooms, research)):
             self.actions_menu.entryconfigure(i, command=cmd)

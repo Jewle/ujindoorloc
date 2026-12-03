@@ -11,6 +11,8 @@
   измерения выбранного помещения и вектор RSSI выбранного измерения.
 - ResearchModel — параметры исследования, ход выполнения и результат.
   События: "started", "log" (line=…), "finished" (report=…), "failed" (error=…).
+- FnnModel — окно «БНС»: параметры двухуровневой локализации, расчёт в
+  отдельном потоке и результат. События те же, что у ResearchModel.
 """
 
 import threading
@@ -22,6 +24,7 @@ import numpy as np
 
 from . import config
 from .data import RssiNormalizer, UjiDataLoader, UjiDataset
+from .fnn_research import FnnConfig, FnnReport, FnnStudy
 from .math_core import RoomStatistics, RssiMath
 from .mvc import Model
 from .research import ExperimentConfig, ExperimentReport, ExperimentRunner
@@ -437,6 +440,84 @@ class ResearchModel(Model):
             runner = ExperimentRunner(self.train, self._val, self.cfg,
                                       log=lambda line: q.put(("log", line)))
             q.put(("finished", runner.run()))
+        except Exception as exc:                       # показать ошибку в окне
+            q.put(("failed", exc))
+
+    def poll(self) -> None:
+        """!
+        @brief Разбирает очередь и рассылает события (вызывать из потока Tk).
+        """
+        while True:
+            try:
+                kind, payload = self._queue.get_nowait()
+            except queue.Empty:
+                return
+            if kind == "log":
+                self.emit("log", line=payload)
+            elif kind == "finished":
+                self.report = payload
+                self.emit("finished", report=payload)
+            else:
+                self.emit("failed", error=payload)
+
+
+class FnnModel(Model):
+    """!
+    @brief Состояние окна «БНС»: параметры, выполнение, отчёт.
+
+    @details Эксперимент выполняется в отдельном потоке. Строки отчёта и
+    итог складываются в очередь; poll() вызывается из главного потока Tk и
+    рассылает события "log", "finished", "failed".
+    """
+
+    def __init__(self, train: UjiDataset):
+        """!
+        @brief Создаёт модель.
+        @param train trainingData (уже загружена главным окном).
+        """
+        super().__init__()
+        ## @brief Данные.
+        self.train = train
+        ## @brief Параметры.
+        self.cfg = FnnConfig()
+        ## @brief Последний отчёт.
+        self.report: Optional[FnnReport] = None
+        self._queue: "queue.Queue" = queue.Queue()
+        self._thread: Optional[threading.Thread] = None
+
+    @property
+    def running(self) -> bool:
+        """!
+        @brief Идёт ли расчёт.
+        @return True, пока рабочий поток жив.
+        """
+        return self._thread is not None and self._thread.is_alive()
+
+    def pending(self) -> bool:
+        """!
+        @brief Есть ли в очереди неразобранные события.
+        @return True, если poll() ещё есть что разослать.
+        """
+        return not self._queue.empty()
+
+    def start(self) -> None:
+        """!
+        @brief Запускает расчёт в рабочем потоке.
+        """
+        if self.running:
+            return
+        self.emit("started")
+        self._thread = threading.Thread(target=self._work, daemon=True)
+        self._thread.start()
+
+    def _work(self) -> None:
+        """!
+        @brief Тело рабочего потока: FnnStudy.run().
+        """
+        q = self._queue
+        try:
+            study = FnnStudy(self.train, self.cfg, log=lambda line: q.put(("log", line)))
+            q.put(("finished", study.run()))
         except Exception as exc:                       # показать ошибку в окне
             q.put(("failed", exc))
 

@@ -1,0 +1,190 @@
+# -*- coding: utf-8 -*-
+"""!
+@file fnn_controller.py
+@brief Контроллер окна «БНС» (класс через SVD, зона через БНС).
+"""
+
+import os
+import tkinter as tk
+
+from ..fnn_plots import FnnPlotter
+from ..fnn_research import FnnConfig, FnnReport
+from ..models import FnnModel
+from ..mvc import Controller
+from ..views.fnn_view import FnnView
+
+
+class FnnController(Controller):
+    """!
+    @brief Связывает FnnModel, FnnView и FnnPlotter.
+
+    @details «Запустить» читает параметры, запускает расчёт в рабочем потоке
+    модели и раз в 100 мс выводит новые строки в консоль. По окончании рисует
+    графики. Модель живёт в главном контроллере, поэтому после повторного
+    открытия окна показывается последний результат.
+    """
+
+    ## @brief Период опроса модели, мс.
+    POLL_MS = 100
+    ## @brief Имена PNG-файлов вкладок (в порядке FnnPlotter.TITLES).
+    FILE_NAMES = ["fnn_01_accuracy", "fnn_02_per_class", "fnn_03_zones"]
+
+    def __init__(self, model: FnnModel, view: FnnView):
+        """!
+        @brief Создаёт контроллер.
+        @param model Модель окна.
+        @param view Окно.
+        """
+        super().__init__(model, view)
+        ## @brief Рисовальщик графиков.
+        self.plotter = FnnPlotter()
+        self._polling = False
+        cfg = model.cfg
+        view.zone_var.set(cfg.rooms_per_zone)
+        view.rank_var.set(cfg.rank)
+        view.templates_var.set(cfg.templates_per_zone)
+        view.split = cfg.split
+        view.bind_commands(self.run, self.save_report, self.save_png)
+        view.on_close(self.close)
+        self.listen("started", self._on_started)
+        self.listen("log", self._on_log)
+        self.listen("finished", self._on_finished)
+        self.listen("failed", self._on_failed)
+        if model.report is not None:
+            for line in model.report.log_lines:
+                view.append_log(line)
+            self._draw_plots(model.report)
+            view.set_status("Показан последний результат.")
+        if model.running:
+            view.set_running(True)
+            view.set_status("Идёт расчёт…")
+            self._start_polling()
+
+    @classmethod
+    def open(cls, model: FnnModel, master: tk.Misc) -> "FnnController":
+        """!
+        @brief Создаёт окно и контроллер.
+        @param model Модель окна.
+        @param master Главное окно.
+        @return Контроллер.
+        """
+        return cls(model, FnnView(master, FnnPlotter.TITLES))
+
+    # ---------------------------- команды --------------------------------
+    def run(self) -> None:
+        """!
+        @brief Читает параметры и запускает расчёт.
+        """
+        if self.model.running:
+            return
+        try:
+            zone = int(self.view.zone_var.get())
+            rank = int(self.view.rank_var.get())
+            templates = int(self.view.templates_var.get())
+        except (ValueError, tk.TclError) as exc:
+            self.view.show_error("Параметры", f"Неверное число: {exc}")
+            return
+        if zone < 1 or rank < 1 or templates < 1:
+            self.view.show_error("Параметры", "Числа должны быть не меньше 1.")
+            return
+        self.model.cfg = FnnConfig(rooms_per_zone=zone, rank=rank, split=self.view.split,
+                                   templates_per_zone=templates)
+        self.model.start()
+        self._start_polling()
+
+    def save_report(self) -> None:
+        """!
+        @brief Сохраняет текст консоли в файл.
+        """
+        path = self.view.ask_save_report()
+        if path:
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(self.view.log_text())
+            self.view.set_status(f"Отчёт сохранён: {path}")
+
+    def save_png(self) -> None:
+        """!
+        @brief Сохраняет графики всех вкладок в PNG.
+        """
+        if self.model.report is None:
+            self.view.show_info("Сохранить графики", "Сначала нажмите «Запустить».")
+            return
+        out = self.view.ask_directory()
+        if not out:
+            return
+        for title, fname in zip(FnnPlotter.TITLES, self.FILE_NAMES):
+            self.view.panels[title].fig.savefig(os.path.join(out, fname + ".png"),
+                                                dpi=150, bbox_inches="tight")
+        self.view.show_info("Готово", f"Сохранено графиков: {len(self.FILE_NAMES)}\n{out}")
+
+    def close(self) -> None:
+        """!
+        @brief Закрытие окна: отписка от модели (расчёт, если идёт, доработает).
+        """
+        self._polling = False
+        self.detach()
+
+    # ---------------------------- события модели -------------------------
+    def _start_polling(self) -> None:
+        """!
+        @brief Запускает периодический опрос модели.
+        """
+        if not self._polling:
+            self._polling = True
+            self.view.after(self.POLL_MS, self._poll)
+
+    def _poll(self) -> None:
+        """!
+        @brief Один шаг опроса: забрать события модели, повторить, пока идёт расчёт.
+        """
+        if not self._polling or not self.view.exists():
+            return
+        self.model.poll()
+        if self.model.running or self.model.pending():
+            self.view.after(self.POLL_MS, self._poll)
+        else:
+            self._polling = False
+
+    def _on_started(self) -> None:
+        """!
+        @brief Расчёт начался: очистить консоль, включить индикатор.
+        """
+        self.view.clear_log()
+        self.view.set_running(True)
+        self.view.set_status("Идёт расчёт…")
+
+    def _on_log(self, line: str) -> None:
+        """!
+        @brief Новая строка консоли.
+        @param line Строка.
+        """
+        self.view.append_log(line)
+
+    def _on_finished(self, report: FnnReport) -> None:
+        """!
+        @brief Расчёт завершён: нарисовать графики.
+        @param report Отчёт.
+        """
+        self.view.set_running(False)
+        self._draw_plots(report)
+        self.view.set_status(f"Готово за {report.total_time:.1f} c.")
+
+    def _on_failed(self, error: Exception) -> None:
+        """!
+        @brief Ошибка расчёта: показать её в консоли и окне.
+        @param error Исключение.
+        """
+        self.view.set_running(False)
+        self.view.append_log(f"\nОШИБКА: {error}")
+        self.view.set_status("Ошибка, подробности в консоли.")
+        self.view.show_error("БНС", str(error))
+
+    def _draw_plots(self, report: FnnReport) -> None:
+        """!
+        @brief Рисует графики отчёта на вкладках.
+        @param report Отчёт.
+        """
+        for title, draw in self.plotter.plots().items():
+            panel = self.view.panels[title]
+            draw(panel.fig, report)
+            panel.draw_idle()
