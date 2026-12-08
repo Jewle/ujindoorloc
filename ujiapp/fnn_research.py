@@ -403,7 +403,7 @@ class FnnStudy:
         test_idx = np.flatnonzero(test)
         self.log("")
         head = (f"{'Модель зоны':24s} {'A_кл, %':>8s} {'A_скв, %':>9s} "
-                f"{'d_мед, м':>9s} {'M_БНС':>8s} {'M_прям':>8s} {'t, мкс':>7s}")
+                f"{'d_мед, м':>9s} {'M_БНС':>8s} {'t, мкс':>7s}")
         self.log(head)
         self.log("-" * len(head))
         for name in cfg.variant_names():
@@ -411,8 +411,7 @@ class FnnStudy:
             rep.variants.append(res)
             m_fnn = "—" if name == NN else f"{res.multiplications:.0f}"
             self.log(f"{name:24s} {100 * res.acc_given_class:8.1f} {100 * res.acc_end_to_end:9.1f} "
-                     f"{res.median_error_m:9.1f} {m_fnn:>8s} "
-                     f"{res.direct_multiplications:8.0f} {res.time_us:7.1f}")
+                     f"{res.median_error_m:9.1f} {m_fnn:>8s} {res.time_us:7.1f}")
         self.log("")
         self.log("Обозначения (по проверочной выборке J):")
         self.log("  A_кл   — доля отпечатков с верной зоной, когда класс")
@@ -422,8 +421,7 @@ class FnnStudy:
         self.log("  d_мед  — медиана расстояния от точки измерения до центра выбранной зоны")
         self.log("           (класс по уровню 1);")
         self.log("  M_БНС  — среднее число умножений сети уровня 2 на один отпечаток;")
-        self.log("  M_прям — то же при прямом умножении на матрицу моделей (K · N);")
-        self.log("           для ближайшего соседа — на все обучающие векторы класса;")
+        self.log("           для ближайшего соседа не определено (—);")
         self.log("  t      — время уровня 2 на один отпечаток, мкс.")
         self.log(f"Проверка: выходы БНС = скалярные произведения с моделями, "
                  f"расхождение не больше {rep.max_check_error:.1e}")
