@@ -17,7 +17,7 @@ class FnnView(View):
 
     @details
     - верхняя панель: «Комнат в зоне», «Деление», «Ранг SVD», «Эталонов на
-      зону», «Запустить», справа — «Сохранить отчёт» и «Сохранить графики»;
+      зону», «Запустить», «Проверка отпечатка…», справа — «Сохранить отчёт» и «Сохранить графики»;
     - слева — консоль (текстовый отчёт моноширинным шрифтом), справа —
       вкладки графиков;
     - внизу — индикатор выполнения и строка состояния.
@@ -58,6 +58,8 @@ class FnnView(View):
         self.add_spinbox(bar, self.templates_var, 1, 5, 1, 4, padx=(2, 10))
         ## @brief Кнопка запуска.
         self.btn_run = self.add_button(bar, "Запустить", None, padx=4)
+        ## @brief Открытие окна «Проверка отпечатка».
+        self.btn_check = self.add_button(bar, "Проверка отпечатка…", None, padx=4)
 
         status_bar = ttk.Frame(self.window, padding=(8, 2))
         status_bar.pack(side=tk.BOTTOM, fill=tk.X)
@@ -91,14 +93,17 @@ class FnnView(View):
             self.notebook.add(panel.frame, text=title)
             self.panels[title] = panel
 
-    def bind_commands(self, run: Callable, report: Callable, png: Callable) -> None:
+    def bind_commands(self, run: Callable, check: Callable, report: Callable,
+                      png: Callable) -> None:
         """!
         @brief Назначает команды кнопкам.
         @param run «Запустить».
+        @param check «Проверка отпечатка…».
         @param report «Сохранить отчёт».
         @param png «Сохранить графики».
         """
         self.btn_run.configure(command=run)
+        self.btn_check.configure(command=check)
         self.btn_report.configure(command=report)
         self.btn_png.configure(command=png)
 

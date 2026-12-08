@@ -1,15 +1,17 @@
 # -*- coding: utf-8 -*-
 """!
 @file fnn_plots.py
-@brief Графики окна «БНС»: точность вариантов, точность по классам, зоны этажей.
+@brief Графики окна «БНС» (точность вариантов, по классам) и плоскость
+окна «Проверка отпечатка».
 """
 
-from typing import Callable, Dict
+from typing import Callable, Dict, Tuple
 
 import numpy as np
+from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 
-from .fnn_research import FnnReport
+from .fnn_research import CheckResult, FnnReport
 
 
 class FnnPlotter:
@@ -18,14 +20,14 @@ class FnnPlotter:
     """
 
     ## @brief Названия вкладок по порядку.
-    TITLES = ("Точность", "По классам", "Зоны")
+    TITLES = ("Точность", "По классам")
 
     def plots(self) -> Dict[str, Callable[[Figure, FnnReport], None]]:
         """!
         @brief Функции рисования по названию вкладки.
         @return Словарь «название -> функция(fig, report)».
         """
-        return dict(zip(self.TITLES, (self.accuracy, self.per_class, self.zones)))
+        return dict(zip(self.TITLES, (self.accuracy, self.per_class)))
 
     @staticmethod
     def accuracy(fig: Figure, rep: FnnReport) -> None:
@@ -84,25 +86,73 @@ class FnnPlotter:
         ax.grid(alpha=0.3)
         fig.tight_layout()
 
-    @staticmethod
-    def zones(fig: Figure, rep: FnnReport) -> None:
+
+class FnnCheckPlotter:
+    """!
+    @brief Плоскость XY окна «Проверка отпечатка»: истинная точка, оценка и ошибка.
+    """
+
+    ## @brief Доля запаса по краям области класса.
+    MARGIN = 0.05
+
+    @classmethod
+    def _axes(cls, fig: Figure, extent: Tuple[float, float, float, float],
+              title: str) -> Axes:
         """!
-        @brief Центры комнат каждого класса, цвет — номер зоны.
+        @brief Пустая плоскость в координатах UJIndoorLoc.
         @param fig Фигура.
-        @param rep Отчёт.
+        @param extent (x_min, x_max, y_min, y_max) измерений класса, м.
+        @param title Заголовок.
+        @return Оси.
         """
         fig.clear()
-        items = rep.class_zones
-        cols = 5
-        rows = int(np.ceil(len(items) / cols))
-        for i, cz in enumerate(items):
-            ax = fig.add_subplot(rows, cols, i + 1)
-            ax.scatter(cz.centers[:, 0], cz.centers[:, 1], c=cz.zones % 20,
-                       cmap="tab20", vmin=0, vmax=19, s=12)
-            ax.set_title(f"{cz.label // 10}/{cz.label % 10}: "
-                         f"{len(cz.zones)} комн., {cz.zones.max() + 1} зон", fontsize=8)
-            ax.set_xticks([])
-            ax.set_yticks([])
-            ax.set_aspect("equal", adjustable="datalim")
-        fig.suptitle("Зоны: центры комнат, цвет — зона", fontsize=10)
+        ax = fig.add_subplot(111)
+        x0, x1, y0, y1 = extent
+        dx = max(x1 - x0, 1.0) * cls.MARGIN
+        dy = max(y1 - y0, 1.0) * cls.MARGIN
+        ax.set_xlim(x0 - dx, x1 + dx)
+        ax.set_ylim(y0 - dy, y1 + dy)
+        ax.set_aspect("equal", adjustable="box")
+        ax.ticklabel_format(useOffset=False, style="plain")
+        ax.set_xlabel("LONGITUDE, м")
+        ax.set_ylabel("LATITUDE, м")
+        ax.set_title(title, fontsize=10)
+        ax.grid(alpha=0.3)
+        return ax
+
+    @classmethod
+    def empty(cls, fig: Figure, extent: Tuple[float, float, float, float],
+              label: int) -> None:
+        """!
+        @brief Пустая плоскость класса.
+        @param fig Фигура.
+        @param extent Границы координат класса, м.
+        @param label Метка класса.
+        """
+        cls._axes(fig, extent, f"Класс {label // 10}/{label % 10}")
+        fig.tight_layout()
+
+    @classmethod
+    def result(cls, fig: Figure, extent: Tuple[float, float, float, float],
+               res: CheckResult) -> None:
+        """!
+        @brief Истинная точка (зелёная), оценка (красная) и отрезок ошибки.
+        @param fig Фигура.
+        @param extent Границы координат класса, м.
+        @param res Итог проверки.
+        """
+        c = res.true_class
+        pts = np.vstack([res.true_xy, res.est_xy])
+        extent = (min(extent[0], pts[:, 0].min()), max(extent[1], pts[:, 0].max()),
+                  min(extent[2], pts[:, 1].min()), max(extent[3], pts[:, 1].max()))
+        ax = cls._axes(fig, extent, f"Класс {c // 10}/{c % 10}, запись {res.row}: "
+                                    f"ошибка {res.error_m:.1f} м")
+        (tx, ty), (ex, ey) = res.true_xy, res.est_xy
+        ax.plot([tx, ex], [ty, ey], "-", color="0.3", lw=1.5,
+                label=f"ошибка {res.error_m:.1f} м")
+        ax.plot(tx, ty, "o", color="green", ms=9, label="истинная точка")
+        ax.plot(ex, ey, "o", color="red", ms=9, label="оценка: центр выбранной зоны")
+        ax.annotate(f"{res.error_m:.1f} м", ((tx + ex) / 2, (ty + ey) / 2),
+                    textcoords="offset points", xytext=(6, 6), fontsize=9)
+        ax.legend(loc="best", fontsize=8)
         fig.tight_layout()

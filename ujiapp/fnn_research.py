@@ -22,9 +22,9 @@
 - FnnConfig — параметры;
 - TrainTestSplit — деление trainingData;
 - VariantResult — итог одного варианта уровня 2;
-- ClassZones — комнаты и зоны одного класса (для рисунка);
 - FnnReport — итог эксперимента;
 - FloorLocalizer — уровень 2 для одного класса;
+- CheckResult, FnnSystem — проверка одного отпечатка обученной системой;
 - FnnStudy — эксперимент целиком.
 
 Формулы разложения и БНС — в fnn_core, SVD — в math_core.
@@ -151,19 +151,6 @@ class VariantResult:
 
 
 @dataclass
-class ClassZones:
-    """!
-    @brief Комнаты и зоны одного класса.
-    """
-    ## @brief Метка класса BUILDINGID * 10 + FLOOR.
-    label: int
-    ## @brief Координаты центров комнат (R x 2), м.
-    centers: np.ndarray
-    ## @brief Номер зоны каждой комнаты.
-    zones: np.ndarray
-
-
-@dataclass
 class FnnReport:
     """!
     @brief Итог эксперимента.
@@ -194,8 +181,8 @@ class FnnReport:
     variants: List[VariantResult] = field(default_factory=list)
     ## @brief Наибольшее расхождение выходов БНС и прямых скалярных произведений.
     max_check_error: float = 0.0
-    ## @brief Зоны по классам.
-    class_zones: List[ClassZones] = field(default_factory=list)
+    ## @brief Обученная система для проверки отдельных отпечатков.
+    system: Optional["FnnSystem"] = None
     ## @brief Строки текстового отчёта.
     log_lines: List[str] = field(default_factory=list)
     ## @brief Время расчёта, с.
@@ -312,6 +299,102 @@ class FloorLocalizer:
         return net.multiplications(), net.direct_multiplications()
 
 
+@dataclass
+class CheckResult:
+    """!
+    @brief Итог проверки одного отпечатка.
+    """
+    ## @brief Номер записи в trainingData.
+    row: int
+    ## @brief Вариант уровня 2.
+    variant: str
+    ## @brief Истинный класс.
+    true_class: int
+    ## @brief Класс по уровню 1.
+    pred_class: int
+    ## @brief Истинная зона (класс·1000 + номер зоны в классе).
+    true_zone: int
+    ## @brief Зона по уровню 2 в сети класса уровня 1.
+    pred_zone: int
+    ## @brief Истинная точка (LONGITUDE, LATITUDE), м.
+    true_xy: np.ndarray
+    ## @brief Оценка: центр зоны pred_zone, м.
+    est_xy: np.ndarray
+    ## @brief Расстояние между истинной точкой и оценкой, м.
+    error_m: float
+
+
+class FnnSystem:
+    """!
+    @brief Обученная двухуровневая система: проверка отдельных отпечатков
+    проверочной выборки.
+
+    @details Класс берётся по уровню 1 (SVD), зона — по сети уровня 2
+    этого класса, оценка положения — центр выбранной зоны по обучающим
+    измерениям.
+    """
+
+    def __init__(self, z: np.ndarray, cls: np.ndarray, zone: np.ndarray, xy: np.ndarray,
+                 test_idx: np.ndarray, pred_cls: np.ndarray,
+                 localizers: Dict[int, FloorLocalizer], centers: Dict[int, np.ndarray],
+                 variants: List[str]):
+        """!
+        @brief Сохраняет обученную систему.
+        @param z RSSI в [0, 1] всех измерений.
+        @param cls Класс каждого измерения.
+        @param zone Зона каждого измерения.
+        @param xy Координаты измерений, м.
+        @param test_idx Номера записей проверки.
+        @param pred_cls Класс уровня 1 для записей test_idx.
+        @param localizers Уровень 2 по классам.
+        @param centers Центр каждой зоны по обучению.
+        @param variants Названия вариантов уровня 2.
+        """
+        self._z, self._cls, self._zone, self._xy = z, cls, zone, xy
+        self._pred = dict(zip(test_idx.tolist(), pred_cls.tolist()))
+        self._loc, self._centers = localizers, centers
+        ## @brief Названия вариантов уровня 2.
+        self.variants = list(variants)
+        ## @brief Классы, у которых есть записи проверки.
+        self.classes = sorted({int(c) for c in cls[test_idx]})
+        self._test_idx = test_idx
+
+    def test_rows(self, c: int) -> List[int]:
+        """!
+        @brief Записи проверки истинного класса c.
+        @param c Метка класса.
+        @return Номера записей по возрастанию.
+        """
+        return sorted(int(i) for i in self._test_idx[self._cls[self._test_idx] == c])
+
+    def class_extent(self, c: int) -> Tuple[float, float, float, float]:
+        """!
+        @brief Границы координат всех измерений класса.
+        @param c Метка класса.
+        @return (x_min, x_max, y_min, y_max), м.
+        """
+        p = self._xy[self._cls == c]
+        return (float(p[:, 0].min()), float(p[:, 0].max()),
+                float(p[:, 1].min()), float(p[:, 1].max()))
+
+    def check(self, row: int, variant: str) -> CheckResult:
+        """!
+        @brief Локализация одной записи проверки.
+        @param row Номер записи в trainingData.
+        @param variant Вариант уровня 2.
+        @return CheckResult.
+        """
+        pc = int(self._pred[row])
+        loc = self._loc[pc]
+        q = int(loc.predict(variant, loc.prepare(self._z[row:row + 1]))[0])
+        est = np.asarray(self._centers[q], dtype=float)
+        true = self._xy[row].astype(float)
+        return CheckResult(row=row, variant=variant, true_class=int(self._cls[row]),
+                           pred_class=pc, true_zone=int(self._zone[row]), pred_zone=q,
+                           true_xy=true, est_xy=est,
+                           error_m=float(np.linalg.norm(est - true)))
+
+
 class FnnStudy:
     """!
     @brief Эксперимент двухуровневой локализации.
@@ -423,6 +506,8 @@ class FnnStudy:
         self.log("  M_БНС  — среднее число умножений сети уровня 2 на один отпечаток;")
         self.log("           для ближайшего соседа не определено (—);")
         self.log("  t      — время уровня 2 на один отпечаток, мкс.")
+        rep.system = FnnSystem(z, cls, zone, xy, test_idx, pred_cls, localizers, centers,
+                               cfg.variant_names())
         self.log(f"Проверка: выходы БНС = скалярные произведения с моделями, "
                  f"расхождение не больше {rep.max_check_error:.1e}")
         rep.total_time = perf_counter() - t0
@@ -450,7 +535,6 @@ class FnnStudy:
             for r, q in zip(rooms, lab):
                 zone[room == r] = c * 1000 + q
             sizes.extend(np.bincount(lab).tolist())
-            rep.class_zones.append(ClassZones(int(c), ctr, lab))
         rep.n_zones = len(sizes)
         rep.zone_size_range = (int(min(sizes)), int(max(sizes)))
         return zone

@@ -6,10 +6,12 @@
 
 import os
 import tkinter as tk
+from typing import Optional
 
 from ..fnn_plots import FnnPlotter
 from ..fnn_research import FnnConfig, FnnReport
 from ..models import FnnModel
+from .fnn_check_controller import FnnCheckController
 from ..mvc import Controller
 from ..views.fnn_view import FnnView
 
@@ -27,7 +29,7 @@ class FnnController(Controller):
     ## @brief Период опроса модели, мс.
     POLL_MS = 100
     ## @brief Имена PNG-файлов вкладок (в порядке FnnPlotter.TITLES).
-    FILE_NAMES = ["fnn_01_accuracy", "fnn_02_per_class", "fnn_03_zones"]
+    FILE_NAMES = ["fnn_01_accuracy", "fnn_02_per_class"]
 
     def __init__(self, model: FnnModel, view: FnnView):
         """!
@@ -39,12 +41,14 @@ class FnnController(Controller):
         ## @brief Рисовальщик графиков.
         self.plotter = FnnPlotter()
         self._polling = False
+        ## @brief Окно «Проверка отпечатка» (одно на окно «БНС»).
+        self.checker: Optional[FnnCheckController] = None
         cfg = model.cfg
         view.zone_var.set(cfg.rooms_per_zone)
         view.rank_var.set(cfg.rank)
         view.templates_var.set(cfg.templates_per_zone)
         view.split = cfg.split
-        view.bind_commands(self.run, self.save_report, self.save_png)
+        view.bind_commands(self.run, self.open_check, self.save_report, self.save_png)
         view.on_close(self.close)
         self.listen("started", self._on_started)
         self.listen("log", self._on_log)
@@ -92,6 +96,18 @@ class FnnController(Controller):
         self.model.start()
         self._start_polling()
 
+    def open_check(self) -> None:
+        """!
+        @brief Открывает окно «Проверка отпечатка» или поднимает уже открытое.
+        """
+        if self.model.report is None or self.model.report.system is None:
+            self.view.show_info("Проверка отпечатка", "Сначала нажмите «Запустить».")
+            return
+        if self.checker is not None and self.checker.view.exists():
+            self.checker.view.lift()
+            return
+        self.checker = FnnCheckController.open(self.model, self.view.window)
+
     def save_report(self) -> None:
         """!
         @brief Сохраняет текст консоли в файл.
@@ -122,6 +138,8 @@ class FnnController(Controller):
         @brief Закрытие окна: отписка от модели (расчёт, если идёт, доработает).
         """
         self._polling = False
+        if self.checker is not None:
+            self.checker.detach()
         self.detach()
 
     # ---------------------------- события модели -------------------------
