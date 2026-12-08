@@ -40,8 +40,8 @@ class FnnPlotter:
         x = np.arange(len(names))
         given = [100 * v.acc_given_class for v in rep.variants]
         e2e = [100 * v.acc_end_to_end for v in rep.variants]
-        b1 = ax.bar(x - 0.2, given, 0.4, label="зона при верном классе")
-        b2 = ax.bar(x + 0.2, e2e, 0.4, label="сквозная (класс по SVD)")
+        b1 = ax.bar(x - 0.2, given, 0.4, label="A_кл: зона при истинном классе")
+        b2 = ax.bar(x + 0.2, e2e, 0.4, label="A_скв: класс по SVD и зона")
         for bars in (b1, b2):
             for b in bars:
                 ax.annotate(f"{b.get_height():.1f}", (b.get_x() + b.get_width() / 2,
@@ -79,7 +79,7 @@ class FnnPlotter:
         ax.set_xlabel("класс: здание/этаж")
         ax.set_ylabel("точность, %")
         ax.set_ylim(0, 105)
-        ax.set_title("Точность по классам (зона — при верном классе)")
+        ax.set_title("Точность по классам (уровень 2 — A_кл)")
         ax.legend(fontsize=8, loc="lower left")
         ax.grid(alpha=0.3)
         fig.tight_layout()

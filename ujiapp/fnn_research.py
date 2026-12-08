@@ -42,11 +42,11 @@ from .fnn_core import (CosineKMeans, FactorBases, MultiplicativeDecomposition,
 from .math_core import SubspaceClassifier
 
 ## @brief Название варианта «средний эталон зоны».
-MEAN = "Средний эталон"
+MEAN = "A. Средний эталон"
 ## @brief Название варианта «медиана сомножителей».
-MEDIAN = "Медиана сомножителей"
+MEDIAN = "B. Медиана сомножителей"
 ## @brief Название варианта «ближайший сосед».
-NN = "1-NN (сравнение)"
+NN = "D. Ближайший сосед"
 
 
 @dataclass
@@ -74,7 +74,7 @@ class FnnConfig:
         @brief Название варианта с несколькими эталонами на зону.
         @return Строка.
         """
-        return f"{self.templates_per_zone} эталона на зону"
+        return f"C. Эталонов на зону: {self.templates_per_zone}"
 
     def variant_names(self) -> List[str]:
         """!
@@ -402,20 +402,29 @@ class FnnStudy:
 
         test_idx = np.flatnonzero(test)
         self.log("")
-        head = (f"{'вариант':24s} {'при верном':>10s} {'сквозная':>9s} "
-                f"{'ошибка, м':>9s} {'умнож. БНС':>10s} {'прямо':>8s} {'мкс':>7s}")
+        head = (f"{'Модель зоны':24s} {'A_кл, %':>8s} {'A_скв, %':>9s} "
+                f"{'d_мед, м':>9s} {'M_БНС':>8s} {'M_прям':>8s} {'t, мкс':>7s}")
         self.log(head)
         self.log("-" * len(head))
         for name in cfg.variant_names():
             res = self._variant(name, localizers, z, cls, zone, pred_cls, test_idx, xy, centers)
             rep.variants.append(res)
-            self.log(f"{name:24s} {100 * res.acc_given_class:9.1f}% {100 * res.acc_end_to_end:8.1f}% "
-                     f"{res.median_error_m:9.1f} {res.multiplications:10.0f} "
+            m_fnn = "—" if name == NN else f"{res.multiplications:.0f}"
+            self.log(f"{name:24s} {100 * res.acc_given_class:8.1f} {100 * res.acc_end_to_end:9.1f} "
+                     f"{res.median_error_m:9.1f} {m_fnn:>8s} "
                      f"{res.direct_multiplications:8.0f} {res.time_us:7.1f}")
         self.log("")
-        self.log("при верном — класс задан верно; сквозная — класс по SVD и зона верны;")
-        self.log("ошибка — расстояние до центра выбранной зоны; прямо — умножений")
-        self.log("при умножении на матрицу моделей; для 1-NN — на все обучающие векторы.")
+        self.log("Обозначения (по проверочной выборке J):")
+        self.log("  A_кл   — доля отпечатков с верной зоной, когда класс")
+        self.log("           (здание, этаж) задан истинным;")
+        self.log("  A_скв  — доля отпечатков, у которых уровень 1 (SVD) дал верный класс")
+        self.log("           и уровень 2 дал верную зону;")
+        self.log("  d_мед  — медиана расстояния от точки измерения до центра выбранной зоны")
+        self.log("           (класс по уровню 1);")
+        self.log("  M_БНС  — среднее число умножений сети уровня 2 на один отпечаток;")
+        self.log("  M_прям — то же при прямом умножении на матрицу моделей (K · N);")
+        self.log("           для ближайшего соседа — на все обучающие векторы класса;")
+        self.log("  t      — время уровня 2 на один отпечаток, мкс.")
         self.log(f"Проверка: выходы БНС = скалярные произведения с моделями, "
                  f"расхождение не больше {rep.max_check_error:.1e}")
         rep.total_time = perf_counter() - t0
