@@ -8,14 +8,11 @@
 
 - FactorBases — основания разрядов p = (4, 4, …, 4) под длину вектора;
 - MultiplicativeDecomposition — мультипликативное разложение вектора
-  f = α·θ0·θ1·…·θ(n-1) с нормировкой ядер по длине или по сумме и
-  обратная сборка;
+  f = α·θ0·θ1·…·θ(n-1) с ядрами единичной длины и обратная сборка;
 - GradedIndex — мультииндексы строк k = (k0, …, k(n-1)), степень
   |k| = Σ km и порядок строк по возрастанию степени;
 - OrthogonalKernels — ортогональные ядра комнаты (SVD одноимённых ядер
-  измерений), строки матрицы H и послойная проекция (БНС);
-- RoomBases — базисы сравнения: SVD измерений комнаты и средний эталон;
-- ProjectionEnergy — энергия проекции векторов на базисы.
+  измерений), строки матрицы H и послойная проекция (БНС).
 
 Вектор длины N = p0·p1·…·p(n-1) рассматривается как массив с разрядами
 u0 … u(n-1), u0 — младший разряд (reshape(p[::-1]) numpy). Ядро слоя m
@@ -26,11 +23,6 @@ u0 … u(n-1), u0 — младший разряд (reshape(p[::-1]) numpy). Яд
 from typing import Dict, List, Sequence, Tuple
 
 import numpy as np
-
-## @brief Нормировка ядер: по евклидовой длине.
-NORM_LEN = "len"
-## @brief Нормировка ядер: по сумме компонент.
-NORM_SUM = "sum"
 
 
 class FactorBases:
@@ -58,40 +50,23 @@ class MultiplicativeDecomposition:
     @brief Мультипликативное разложение вектора и обратная сборка.
 
     @details Шаг m: для каждой группы из p_m чисел (фиксированы старшие
-    разряды) считается норма S_m — евклидова длина (NORM_LEN) или сумма
-    (NORM_SUM); ядро θm = группа / S_m; дальше раскладывается вектор норм.
-    После последнего шага остаётся число α. Группа из одних нулей даёт ядро
-    (1, 0, …, 0) и норму 0.
+    разряды) считается евклидова длина S_m; ядро θm = группа / S_m; дальше
+    раскладывается вектор длин. После последнего шага остаётся число α.
+    Группа из одних нулей даёт ядро (1, 0, …, 0) и длину 0.
     """
 
     @staticmethod
-    def _norm(a: np.ndarray, norm: str) -> np.ndarray:
-        """!
-        @brief Норма групп по последней оси.
-        @param a Массив.
-        @param norm NORM_LEN или NORM_SUM.
-        @return Массив без последней оси.
-        """
-        if norm == NORM_LEN:
-            return np.sqrt((a * a).sum(-1))
-        if norm == NORM_SUM:
-            return a.sum(-1)
-        raise ValueError(f"Неизвестная нормировка ядер: {norm}")
-
-    @classmethod
-    def decompose(cls, f: np.ndarray, p: Sequence[int],
-                  norm: str = NORM_LEN) -> Tuple[List[np.ndarray], float]:
+    def decompose(f: np.ndarray, p: Sequence[int]) -> Tuple[List[np.ndarray], float]:
         """!
         @brief Разложить вектор на ядра.
         @param f Вектор длины prod(p).
         @param p Основания разрядов (p0 — младший).
-        @param norm NORM_LEN или NORM_SUM.
         @return (θ0 … θ(n-1), α); θm имеет форму (p(n-1), …, p(m)).
         """
         F = np.asarray(f, dtype=np.float64).reshape(tuple(p)[::-1])
         thetas = []
         for _ in range(len(p)):
-            s = cls._norm(F, norm)
+            s = np.sqrt((F * F).sum(-1))
             zero = np.abs(s) < 1e-300
             th = F / np.where(zero, 1.0, s)[..., None]
             th[zero] = 0.0
@@ -198,13 +173,11 @@ class OrthogonalKernels:
     так, чтобы его сумма была неотрицательной.
     """
 
-    def __init__(self, x: np.ndarray, p: Sequence[int], norm: str = NORM_LEN,
-                 eps: float = 1e-3):
+    def __init__(self, x: np.ndarray, p: Sequence[int], eps: float = 1e-3):
         """!
         @brief Строит ядра по измерениям комнаты.
         @param x Матрица измерений (J x prod(p)).
         @param p Основания разрядов.
-        @param norm Нормировка ядер разложения (NORM_LEN или NORM_SUM).
         @param eps Значение вместо нуля перед разложением.
         """
         ## @brief Основания разрядов.
@@ -214,7 +187,7 @@ class OrthogonalKernels:
         ## @brief Длина вектора N.
         self.length = int(np.prod(self.p))
         x = np.atleast_2d(np.asarray(x, dtype=np.float64))
-        dec = [MultiplicativeDecomposition.decompose(np.maximum(r, eps), self.p, norm)[0]
+        dec = [MultiplicativeDecomposition.decompose(np.maximum(r, eps), self.p)[0]
                for r in x]
         ## @brief Ядра по слоям: kernels[m] формы (префикс…, p_m, p_m), оси [u_m, k_m].
         self.kernels: List[np.ndarray] = []
@@ -259,56 +232,50 @@ class OrthogonalKernels:
         """
         return self.rows(np.arange(self.length))
 
-    def basis(self, d: int) -> np.ndarray:
+    def basis(self, r: int) -> np.ndarray:
         """!
-        @brief Строки H степени не выше d в порядке GradedIndex.order().
-        @param d Степень.
-        @return Матрица (r(d) x N) с ортонормированными строками.
+        @brief Первые r строк H в порядке GradedIndex.order().
+        @param r Число строк.
+        @return Матрица (r x N) с ортонормированными строками.
         """
-        order = GradedIndex.order(self.p)
-        return self.rows(order[:GradedIndex.count(d, self.p)])
+        return self.rows(GradedIndex.order(self.p)[:r])
 
-    def project(self, x: np.ndarray, d: int) -> Tuple[np.ndarray, int]:
+    def project(self, x: np.ndarray, r: int) -> Tuple[np.ndarray, int]:
         """!
-        @brief Коэффициенты проекции на строки степени не выше d по слоям (БНС).
+        @brief Коэффициенты проекции на первые r строк H по слоям (БНС).
         @details g_0 = x; g_(m+1)(k_0…k_m; v) = Σ_(u_m) U_m,v[u_m, k_m]·g_m(k_0…k_(m-1); u_m, v).
-        Ветви с k_0 + … + k_m > d не вычисляются.
+        Вычисляются только ветви (k_0…k_m), которые входят в нужные строки.
         @param x Матрица входов (S x N).
-        @param d Степень.
-        @return (коэффициенты S x r(d) в порядке GradedIndex.order(),
+        @param r Число строк.
+        @return (коэффициенты S x r в порядке GradedIndex.order(),
         число умножений на один вход без возведения в квадрат).
         """
         x = np.atleast_2d(np.asarray(x, dtype=np.float64))
         s = len(x)
+        order = GradedIndex.order(self.p)[:r]
+        need = [tuple(int(v) for v in row) for row in GradedIndex.digits(order, self.p)]
         g: Dict[Tuple[int, ...], np.ndarray] = {(): x.reshape((s,) + self.p[::-1])}
         mults = 0
         for m in range(self.n):
             um = self.kernels[m]
+            keep = {row[:m + 1] for row in need}
             nxt = {}
             for key, arr in g.items():
                 for k in range(self.p[m]):
-                    if sum(key) + k > d:
+                    if key + (k,) not in keep:
                         continue
                     nxt[key + (k,)] = (arr * um[..., :, k][None]).sum(-1)
                     mults += arr.size // s
             g = nxt
-        num = {}
-        for key, val in g.items():
-            i, w = 0, 1
-            for m, km in enumerate(key):
-                i += km * w
-                w *= self.p[m]
-            num[i] = val.reshape(s)
-        order = GradedIndex.order(self.p)[:GradedIndex.count(d, self.p)]
-        return np.column_stack([num[int(i)] for i in order]), mults
+        return np.column_stack([g[row].reshape(s) for row in need]), mults
 
-    def layered_multiplications(self, d: int) -> int:
+    def layered_multiplications(self, r: int) -> int:
         """!
-        @brief Умножений на один вход: послойная проекция и квадраты r(d) коэффициентов.
-        @param d Степень.
+        @brief Умножений на один вход: послойная проекция и квадраты r коэффициентов.
+        @param r Число строк.
         @return Число умножений.
         """
-        return self.project(np.zeros((1, self.length)), d)[1] + GradedIndex.count(d, self.p)
+        return self.project(np.zeros((1, self.length)), r)[1] + r
 
     @staticmethod
     def direct_multiplications(r: int, n_len: int) -> int:
@@ -319,57 +286,3 @@ class OrthogonalKernels:
         @return Число умножений.
         """
         return r * n_len + r
-
-
-class RoomBases:
-    """!
-    @brief Базисы комнаты для сравнения с ядрами.
-    """
-
-    @staticmethod
-    def svd(x: np.ndarray, r: int) -> np.ndarray:
-        """!
-        @brief Первые r левых сингулярных векторов матрицы измерений.
-        @param x Матрица измерений (J x N).
-        @param r Ранг; ограничивается рангом матрицы min(J, N).
-        @return Матрица (r' x N) с ортонормированными строками, r' = min(r, J, N).
-        """
-        u, _, _ = np.linalg.svd(np.asarray(x, dtype=np.float64).T, full_matrices=False)
-        return u[:, :min(r, u.shape[1])].T
-
-    @staticmethod
-    def mean_template(x: np.ndarray) -> np.ndarray:
-        """!
-        @brief Средний эталон единичной длины.
-        @param x Матрица измерений (J x N).
-        @return Матрица (1 x N).
-        """
-        w = np.asarray(x, dtype=np.float64).mean(0)
-        n = np.linalg.norm(w)
-        return (w / (n if n > 0 else 1.0))[None, :]
-
-
-class ProjectionEnergy:
-    """!
-    @brief Энергия проекции на базисы с ортонормированными строками.
-    """
-
-    @staticmethod
-    def energies(x: np.ndarray, bases: Sequence[np.ndarray]) -> np.ndarray:
-        """!
-        @brief E = ‖W·x‖² для каждого входа и каждого базиса.
-        @param x Матрица входов (S x N).
-        @param bases Базисы W (r_i x N).
-        @return Матрица (S x число базисов).
-        """
-        x = np.atleast_2d(x)
-        return np.column_stack([((x @ w.T) ** 2).sum(1) for w in bases])
-
-    @staticmethod
-    def from_coefficients(c: np.ndarray) -> np.ndarray:
-        """!
-        @brief Энергия по коэффициентам проекции.
-        @param c Матрица коэффициентов (S x r).
-        @return Вектор длины S.
-        """
-        return (c ** 2).sum(1)

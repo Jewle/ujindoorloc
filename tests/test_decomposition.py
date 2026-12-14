@@ -1,48 +1,42 @@
 # -*- coding: utf-8 -*-
 """!
 @file test_decomposition.py
-@brief Мультипликативное разложение: точная сборка, нормировка ядер, нулевые группы.
+@brief Мультипликативное разложение: точная сборка, длина ядер, нулевые группы.
 """
 
 import numpy as np
 import pytest
 
-from ujiapp.fnn_core import NORM_LEN, NORM_SUM, FactorBases, MultiplicativeDecomposition
+from ujiapp.fnn_core import FactorBases, MultiplicativeDecomposition
 
 P4 = (4, 4, 4, 4)
 
 
-@pytest.mark.parametrize("norm", [NORM_LEN, NORM_SUM])
 @pytest.mark.parametrize("p", [(4,), (4, 4), (4, 4, 4), P4, (2, 3, 4)])
-def test_compose_restores_vector(seed, norm, p):
+def test_compose_restores_vector(seed, p):
     """!
     @brief Сборка из ядер и α восстанавливает вектор с нулями и без.
     """
     rng = np.random.default_rng(seed)
     x = rng.random(int(np.prod(p)))
     x[rng.random(len(x)) < 0.4] = 0.0
-    th, a = MultiplicativeDecomposition.decompose(x, p, norm)
+    th, a = MultiplicativeDecomposition.decompose(x, p)
     assert np.allclose(MultiplicativeDecomposition.compose(th, a, p), x, atol=1e-13)
 
 
-@pytest.mark.parametrize("norm", [NORM_LEN, NORM_SUM])
-def test_kernel_shapes_and_norms(seed, norm):
+def test_kernel_shapes_and_norms(seed):
     """!
-    @brief Ядро слоя m имеет форму (4,)*(n−m); каждое ненулевое ядро имеет
-    длину 1 (NORM_LEN) или сумму 1 (NORM_SUM).
+    @brief Ядро слоя m имеет форму (4,)*(n−m), длина каждого ядра 1,
+    α — длина вектора.
     """
     rng = np.random.default_rng(seed)
     x = rng.random(256) + 0.01
-    th, a = MultiplicativeDecomposition.decompose(x, P4, norm)
+    th, a = MultiplicativeDecomposition.decompose(x, P4)
     assert len(th) == 4
     for m, t in enumerate(th):
         assert t.shape == (4,) * (4 - m)
-        v = np.sqrt((t ** 2).sum(-1)) if norm == NORM_LEN else t.sum(-1)
-        assert np.allclose(v, 1.0)
-    if norm == NORM_LEN:
-        assert np.isclose(a, np.linalg.norm(x))
-    else:
-        assert np.isclose(a, x.sum())
+        assert np.allclose(np.sqrt((t ** 2).sum(-1)), 1.0)
+    assert np.isclose(a, np.linalg.norm(x))
 
 
 def test_zero_group_gives_delta_kernel():
@@ -74,14 +68,6 @@ def test_kronecker_vector_has_identical_kernels(seed):
     x = np.kron(b, a)
     th, _ = MultiplicativeDecomposition.decompose(x, (4, 4))
     assert np.allclose(th[0], a / np.linalg.norm(a))
-
-
-def test_unknown_norm():
-    """!
-    @brief Неизвестная нормировка — ValueError.
-    """
-    with pytest.raises(ValueError):
-        MultiplicativeDecomposition.decompose(np.ones(16), (4, 4), "max")
 
 
 @pytest.mark.parametrize("n, expected", [(1, (4,)), (4, (4,)), (5, (4, 4)), (16, (4, 4)),

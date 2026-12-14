@@ -11,8 +11,7 @@ import math
 import numpy as np
 import pytest
 
-from ujiapp.fnn_core import (NORM_LEN, NORM_SUM, GradedIndex, MultiplicativeDecomposition,
-                             OrthogonalKernels, ProjectionEnergy, RoomBases)
+from ujiapp.fnn_core import GradedIndex, MultiplicativeDecomposition, OrthogonalKernels
 
 P4 = (4, 4, 4, 4)
 
@@ -28,29 +27,26 @@ def room(seed, j=20, n=256, zeros=0.5):
     return x / np.linalg.norm(x, axis=1, keepdims=True)
 
 
-@pytest.mark.parametrize("norm", [NORM_LEN, NORM_SUM])
 @pytest.mark.parametrize("j", [1, 3, 20])
-def test_kernels_are_orthogonal(seed, norm, j):
+def test_kernels_are_orthogonal(seed, j):
     """!
     @brief Каждое U_m,v — ортогональная матрица 4 × 4, сумма столбцов ≥ 0,
     сингулярные числа по убыванию.
     """
-    k = OrthogonalKernels(room(seed, j), P4, norm)
+    k = OrthogonalKernels(room(seed, j), P4)
     for u, s in zip(k.kernels, k.sigmas):
         flat = u.reshape(-1, 4, 4)
         eye = np.einsum("aik,ail->akl", flat, flat)
         assert np.allclose(eye, np.eye(4)[None], atol=1e-12)
         assert np.all(flat.sum(1) >= -1e-12)
-        sf = s.reshape(-1, 4)
-        assert np.all(np.diff(sf, axis=1) <= 1e-12)
+        assert np.all(np.diff(s.reshape(-1, 4), axis=1) <= 1e-12)
 
 
-@pytest.mark.parametrize("norm", [NORM_LEN, NORM_SUM])
-def test_h_is_orthogonal(seed, norm):
+def test_h_is_orthogonal(seed):
     """!
-    @brief H·Hᵀ = I при обеих нормировках.
+    @brief H·Hᵀ = I.
     """
-    h = OrthogonalKernels(room(seed), P4, norm).matrix()
+    h = OrthogonalKernels(room(seed), P4).matrix()
     assert h.shape == (256, 256)
     assert np.abs(h @ h.T - np.eye(256)).max() < 1e-12
 
@@ -93,68 +89,57 @@ def test_graded_order_and_counts():
     assert shell2 == expected
 
 
-@pytest.mark.parametrize("d", [0, 1, 2, 3])
-@pytest.mark.parametrize("norm", [NORM_LEN, NORM_SUM])
-def test_layered_projection_equals_direct(seed, d, norm):
+@pytest.mark.parametrize("r", [1, 2, 5, 7, 15, 35, 60])
+def test_layered_projection_equals_direct(seed, r):
     """!
-    @brief Послойная проекция (БНС) равна прямому умножению на строки H.
+    @brief Послойная проекция (БНС) равна прямому умножению на первые r строк H.
     """
-    k = OrthogonalKernels(room(seed), P4, norm)
+    k = OrthogonalKernels(room(seed), P4)
     x = room(seed + 100, 9)
-    c, _ = k.project(x, d)
-    w = k.basis(d)
-    assert w.shape == (GradedIndex.count(d, P4), 256)
+    c, _ = k.project(x, r)
+    w = k.basis(r)
+    assert w.shape == (r, 256)
+    assert np.allclose(w @ w.T, np.eye(r), atol=1e-12)
     assert np.abs(c - x @ w.T).max() < 1e-12
-    assert np.allclose(ProjectionEnergy.from_coefficients(c),
-                       ProjectionEnergy.energies(x, [w])[:, 0])
 
 
 def test_multiplication_counts():
     """!
-    @brief Послойно 341, 793, 1387, 2159; прямо r·N + r = 257, 1285, 3855, 8995.
+    @brief Послойно 341, 793, 1387, 2159 при r = 1, 5, 15, 35; прямо
+    r·N + r = 257, 1285, 3855, 8995; при r = 2 — между значениями для r = 1 и r = 5.
     """
     k = OrthogonalKernels(room(0), P4)
-    assert [k.layered_multiplications(d) for d in range(4)] == [341, 793, 1387, 2159]
-    assert [OrthogonalKernels.direct_multiplications(GradedIndex.count(d, P4), 256)
-            for d in range(4)] == [257, 1285, 3855, 8995]
+    assert [k.layered_multiplications(r) for r in (1, 5, 15, 35)] == [341, 793, 1387, 2159]
+    assert [OrthogonalKernels.direct_multiplications(r, 256)
+            for r in (1, 5, 15, 35)] == [257, 1285, 3855, 8995]
+    assert 341 < k.layered_multiplications(2) < 793
 
 
 def test_identical_measurements_give_row_0000():
     """!
-    @brief Все измерения одинаковы: при ядрах длины 1 строка 0000
-    пропорциональна измерению (косинус 1), энергия проекции на неё равна 1.
+    @brief Все измерения одинаковы: строка 0000 пропорциональна измерению
+    (косинус 1).
     """
     rng = np.random.default_rng(3)
     v = rng.random(256) + 0.05
     v /= np.linalg.norm(v)
-    k = OrthogonalKernels(np.tile(v, (5, 1)), P4, NORM_LEN)
-    h0 = k.basis(0)[0]
-    assert np.isclose(abs(h0 @ v), 1.0, atol=1e-12)
+    k = OrthogonalKernels(np.tile(v, (5, 1)), P4)
+    assert np.isclose(abs(k.basis(1)[0] @ v), 1.0, atol=1e-12)
 
 
 def test_energy_bounded_and_full_basis(seed):
     """!
-    @brief Энергия проекции единичного вектора от 0 до 1; на всю H — ровно 1.
+    @brief Энергия проекции единичного вектора от 0 до 1, не убывает с r;
+    на всю H — ровно 1.
     """
     k = OrthogonalKernels(room(seed), P4)
     x = room(seed + 7, 4)
-    for d in range(4):
-        e = ProjectionEnergy.energies(x, [k.basis(d)])[:, 0]
-        assert np.all((e >= -1e-12) & (e <= 1 + 1e-12))
-    assert np.allclose(ProjectionEnergy.energies(x, [k.matrix()])[:, 0], 1.0)
-
-
-def test_room_bases(seed):
-    """!
-    @brief SVD комнаты — ортонормированные строки, ранг не больше J;
-    средний эталон единичной длины.
-    """
-    x = room(seed, 3)
-    s = RoomBases.svd(x, 15)
-    assert s.shape == (3, 256)
-    assert np.allclose(s @ s.T, np.eye(3))
-    t = RoomBases.mean_template(x)
-    assert np.isclose(np.linalg.norm(t), 1.0)
+    prev = np.zeros(len(x))
+    for r in (1, 5, 15, 35):
+        e = (k.project(x, r)[0] ** 2).sum(1)
+        assert np.all((e >= prev - 1e-12) & (e <= 1 + 1e-12))
+        prev = e
+    assert np.allclose(((x @ k.matrix().T) ** 2).sum(1), 1.0)
 
 
 def test_eps_replaces_zeros():

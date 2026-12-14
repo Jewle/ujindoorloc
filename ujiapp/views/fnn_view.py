@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """!
 @file fnn_view.py
-@brief Окно «БНС»: параметры двухуровневой локализации, консоль и графики.
+@brief Окно «БНС»: ранг r, консоль и графики двухуровневой локализации.
 """
 
 import tkinter as tk
@@ -16,17 +16,12 @@ class FnnView(View):
     @brief Виджеты окна «БНС».
 
     @details
-    - верхняя панель: «Деление», «Ранг SVD», «Степень d», «Ядра», «Запустить»,
-      «Проверка отпечатка…», справа — «Сохранить отчёт» и «Сохранить графики»;
+    - верхняя панель: «r», «Запустить», справа — «Сохранить отчёт» и
+      «Сохранить графики»;
     - слева — консоль (текстовый отчёт моноширинным шрифтом), справа —
       вкладки графиков;
     - внизу — индикатор выполнения и строка состояния.
     """
-
-    ## @brief Подписи способов деления и их коды в FnnConfig.split.
-    SPLITS = {"по людям": "user", "случайно 70/30": "random"}
-    ## @brief Подписи нормировок ядер и их коды в FnnConfig.kernel_norm.
-    NORMS = {"длина 1": "len", "сумма 1": "sum"}
 
     def __init__(self, master: tk.Misc, plot_titles: Sequence[str]):
         """!
@@ -42,33 +37,19 @@ class FnnView(View):
         ## @brief Сохранение отчёта.
         self.btn_report = self.add_button(bar, "Сохранить отчёт", None, side=tk.RIGHT, padx=4)
 
-        self.add_label(bar, "Деление:")
-        ## @brief Способ деления (подпись из SPLITS).
-        self.split_var = tk.StringVar(value="по людям")
-        self.add_combobox(bar, self.split_var, 14, list(self.SPLITS), padx=(2, 10))
-        self.add_label(bar, "Ранг SVD:")
-        ## @brief Ранг SVD уровня 1.
+        self.add_label(bar, "r:")
+        ## @brief Ранг r: SVD класса и число строк H комнаты.
         self.rank_var = tk.IntVar(value=5)
         self.add_spinbox(bar, self.rank_var, 1, 50, 1, 4, padx=(2, 10))
-        self.add_label(bar, "Степень d:")
-        ## @brief Степень d строк H уровня 2.
-        self.degree_var = tk.IntVar(value=1)
-        self.add_spinbox(bar, self.degree_var, 0, 3, 1, 3, padx=(2, 10))
-        self.add_label(bar, "Ядра:")
-        ## @brief Нормировка ядер (подпись из NORMS).
-        self.norm_var = tk.StringVar(value="длина 1")
-        self.add_combobox(bar, self.norm_var, 9, list(self.NORMS), padx=(2, 10))
         ## @brief Кнопка запуска.
         self.btn_run = self.add_button(bar, "Запустить", None, padx=4)
-        ## @brief Открытие окна «Проверка отпечатка».
-        self.btn_check = self.add_button(bar, "Проверка отпечатка…", None, padx=4)
 
         status_bar = ttk.Frame(self.window, padding=(8, 2))
         status_bar.pack(side=tk.BOTTOM, fill=tk.X)
         ## @brief Индикатор выполнения.
         self.progress = ttk.Progressbar(status_bar, mode="indeterminate", length=160)
         ## @brief Текст строки состояния.
-        self.status = tk.StringVar(value="Выберите параметры и нажмите «Запустить».")
+        self.status = tk.StringVar(value="Задайте r и нажмите «Запустить».")
         ttk.Label(status_bar, textvariable=self.status).pack(side=tk.LEFT)
 
         paned = ttk.PanedWindow(self.window, orient=tk.HORIZONTAL)
@@ -95,55 +76,16 @@ class FnnView(View):
             self.notebook.add(panel.frame, text=title)
             self.panels[title] = panel
 
-    def bind_commands(self, run: Callable, check: Callable, report: Callable,
-                      png: Callable) -> None:
+    def bind_commands(self, run: Callable, report: Callable, png: Callable) -> None:
         """!
         @brief Назначает команды кнопкам.
         @param run «Запустить».
-        @param check «Проверка отпечатка…».
         @param report «Сохранить отчёт».
         @param png «Сохранить графики».
         """
         self.btn_run.configure(command=run)
-        self.btn_check.configure(command=check)
         self.btn_report.configure(command=report)
         self.btn_png.configure(command=png)
-
-    @property
-    def split(self) -> str:
-        """!
-        @brief Выбранный способ деления.
-        @return "user" или "random".
-        """
-        return self.SPLITS[self.split_var.get()]
-
-    @split.setter
-    def split(self, code: str) -> None:
-        """!
-        @brief Установить способ деления.
-        @param code "user" или "random".
-        """
-        for label, c in self.SPLITS.items():
-            if c == code:
-                self.split_var.set(label)
-
-    @property
-    def kernel_norm(self) -> str:
-        """!
-        @brief Выбранная нормировка ядер.
-        @return "len" или "sum".
-        """
-        return self.NORMS[self.norm_var.get()]
-
-    @kernel_norm.setter
-    def kernel_norm(self, code: str) -> None:
-        """!
-        @brief Установить нормировку ядер.
-        @param code "len" или "sum".
-        """
-        for label, c in self.NORMS.items():
-            if c == code:
-                self.norm_var.set(label)
 
     # --------------------------- консоль ----------------------------------
     def clear_log(self) -> None:
