@@ -16,8 +16,8 @@ class FnnView(View):
     @brief Виджеты окна «БНС».
 
     @details
-    - верхняя панель: «Комнат в зоне», «Деление», «Ранг SVD», «Эталонов на
-      зону», «Запустить», «Проверка отпечатка…», справа — «Сохранить отчёт» и «Сохранить графики»;
+    - верхняя панель: «Деление», «Ранг SVD», «Степень d», «Ядра», «Запустить»,
+      «Проверка отпечатка…», справа — «Сохранить отчёт» и «Сохранить графики»;
     - слева — консоль (текстовый отчёт моноширинным шрифтом), справа —
       вкладки графиков;
     - внизу — индикатор выполнения и строка состояния.
@@ -25,6 +25,8 @@ class FnnView(View):
 
     ## @brief Подписи способов деления и их коды в FnnConfig.split.
     SPLITS = {"по людям": "user", "случайно 70/30": "random"}
+    ## @brief Подписи нормировок ядер и их коды в FnnConfig.kernel_norm.
+    NORMS = {"длина 1": "len", "сумма 1": "sum"}
 
     def __init__(self, master: tk.Misc, plot_titles: Sequence[str]):
         """!
@@ -32,7 +34,7 @@ class FnnView(View):
         @param master Главное окно.
         @param plot_titles Названия вкладок графиков.
         """
-        super().__init__(master, "UJIndoorLoc — локализация: класс через SVD, зона через БНС",
+        super().__init__(master, "UJIndoorLoc — локализация: класс через SVD, комната через ядра БНС",
                          "1400x860")
         bar = self.make_bar()
         ## @brief Сохранение графиков.
@@ -40,10 +42,6 @@ class FnnView(View):
         ## @brief Сохранение отчёта.
         self.btn_report = self.add_button(bar, "Сохранить отчёт", None, side=tk.RIGHT, padx=4)
 
-        self.add_label(bar, "Комнат в зоне:")
-        ## @brief Число комнат в зоне.
-        self.zone_var = tk.IntVar(value=4)
-        self.add_spinbox(bar, self.zone_var, 1, 30, 1, 4, padx=(2, 10))
         self.add_label(bar, "Деление:")
         ## @brief Способ деления (подпись из SPLITS).
         self.split_var = tk.StringVar(value="по людям")
@@ -52,10 +50,14 @@ class FnnView(View):
         ## @brief Ранг SVD уровня 1.
         self.rank_var = tk.IntVar(value=5)
         self.add_spinbox(bar, self.rank_var, 1, 50, 1, 4, padx=(2, 10))
-        self.add_label(bar, "Эталонов на зону:")
-        ## @brief Эталонов на зону в варианте с несколькими эталонами.
-        self.templates_var = tk.IntVar(value=2)
-        self.add_spinbox(bar, self.templates_var, 1, 5, 1, 4, padx=(2, 10))
+        self.add_label(bar, "Степень d:")
+        ## @brief Степень d строк H уровня 2.
+        self.degree_var = tk.IntVar(value=1)
+        self.add_spinbox(bar, self.degree_var, 0, 3, 1, 3, padx=(2, 10))
+        self.add_label(bar, "Ядра:")
+        ## @brief Нормировка ядер (подпись из NORMS).
+        self.norm_var = tk.StringVar(value="длина 1")
+        self.add_combobox(bar, self.norm_var, 9, list(self.NORMS), padx=(2, 10))
         ## @brief Кнопка запуска.
         self.btn_run = self.add_button(bar, "Запустить", None, padx=4)
         ## @brief Открытие окна «Проверка отпечатка».
@@ -66,7 +68,7 @@ class FnnView(View):
         ## @brief Индикатор выполнения.
         self.progress = ttk.Progressbar(status_bar, mode="indeterminate", length=160)
         ## @brief Текст строки состояния.
-        self.status = tk.StringVar(value="Выберите число комнат в зоне и нажмите «Запустить».")
+        self.status = tk.StringVar(value="Выберите параметры и нажмите «Запустить».")
         ttk.Label(status_bar, textvariable=self.status).pack(side=tk.LEFT)
 
         paned = ttk.PanedWindow(self.window, orient=tk.HORIZONTAL)
@@ -124,6 +126,24 @@ class FnnView(View):
         for label, c in self.SPLITS.items():
             if c == code:
                 self.split_var.set(label)
+
+    @property
+    def kernel_norm(self) -> str:
+        """!
+        @brief Выбранная нормировка ядер.
+        @return "len" или "sum".
+        """
+        return self.NORMS[self.norm_var.get()]
+
+    @kernel_norm.setter
+    def kernel_norm(self, code: str) -> None:
+        """!
+        @brief Установить нормировку ядер.
+        @param code "len" или "sum".
+        """
+        for label, c in self.NORMS.items():
+            if c == code:
+                self.norm_var.set(label)
 
     # --------------------------- консоль ----------------------------------
     def clear_log(self) -> None:

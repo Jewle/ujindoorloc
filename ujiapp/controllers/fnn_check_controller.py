@@ -74,13 +74,13 @@ class FnnCheckController(Controller):
             self.view.set_status("Сначала нажмите «Запустить» в окне «БНС».")
             return
         self.view.set_classes([self._class_text(c) for c in sysm.classes])
-        self.view.set_variants(sysm.variants)
+        self.view.set_methods(sysm.methods)
         if self.view.class_var.get() not in [self._class_text(c) for c in sysm.classes]:
             self.view.class_var.set(self._class_text(sysm.classes[0]))
-        if self.view.variant_var.get() not in sysm.variants:
-            self.view.variant_var.set(sysm.variants[0])
+        if self.view.method_var.get() not in sysm.methods:
+            self.view.method_var.set(sysm.methods[0])
         cfg = rep.cfg
-        self.view.set_status(f"Расчёт: зона из {cfg.rooms_per_zone} комн., ранг SVD {cfg.rank}. "
+        self.view.set_status(f"Расчёт: ранг SVD {cfg.rank}, степень d {cfg.degree}. "
                              f"В списке — записи проверочной выборки класса.")
         self.select_class()
 
@@ -93,7 +93,8 @@ class FnnCheckController(Controller):
         c = self._class()
         self.view.set_rows(self._system.test_rows(c))
         self.view.set_info("")
-        FnnCheckPlotter.empty(self.view.panel.fig, self._system.class_extent(c), c)
+        FnnCheckPlotter.empty(self.view.panel.fig, self._system.class_extent(c), c,
+                              self._system.room_centers(c))
         self.view.panel.draw_idle()
 
     def check(self) -> None:
@@ -103,16 +104,17 @@ class FnnCheckController(Controller):
         if self._system is None or not self.view.row_var.get():
             return
         c = self._class()
-        res = self._system.check(int(self.view.row_var.get()), self.view.variant_var.get())
-        FnnCheckPlotter.result(self.view.panel.fig, self._system.class_extent(c), res)
+        res = self._system.check(int(self.view.row_var.get()), self.view.method_var.get())
+        FnnCheckPlotter.result(self.view.panel.fig, self._system.class_extent(c), res,
+                               self._system.room_centers(res.pred_class))
         self.view.panel.draw_idle()
         ok_cls = "верно" if res.pred_class == res.true_class else "неверно"
-        ok_zone = "верно" if res.pred_zone == res.true_zone else "неверно"
+        ok_room = "верно" if res.pred_room == res.true_room else "неверно"
         self.view.set_info(
-            f"Класс:  истинный {self._class_text(res.true_class)}, "
+            f"Класс:   истинный {self._class_text(res.true_class)}, "
             f"по SVD {self._class_text(res.pred_class)} ({ok_cls})\n"
-            f"Зона:   истинная {res.true_zone % 1000}, по БНС {res.pred_zone % 1000} "
-            f"в классе {self._class_text(res.pred_class)} ({ok_zone})\n"
-            f"Точка:  истинная ({res.true_xy[0]:.1f}; {res.true_xy[1]:.1f}), "
+            f"Комната: истинная SPACEID {res.true_room % 1000}, найдена SPACEID "
+            f"{res.pred_room % 1000} в классе {self._class_text(res.pred_class)} ({ok_room})\n"
+            f"Точка:   истинная ({res.true_xy[0]:.1f}; {res.true_xy[1]:.1f}), "
             f"оценка ({res.est_xy[0]:.1f}; {res.est_xy[1]:.1f})\n"
-            f"Ошибка: {res.error_m:.1f} м")
+            f"Ошибка:  {res.error_m:.1f} м")

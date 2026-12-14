@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """!
 @file fnn_check_view.py
-@brief Окно «Проверка отпечатка»: выбор класса, варианта и записи, плоскость XY.
+@brief Окно «Проверка отпечатка»: выбор класса, метода и записи, плоскость XY.
 """
 
 import tkinter as tk
@@ -16,7 +16,7 @@ class FnnCheckView(View):
     @brief Виджеты окна «Проверка отпечатка».
 
     @details
-    - верхняя панель: «Класс», «Вариант», «Отпечаток», «Проверить»;
+    - верхняя панель: «Класс», «Метод», «Отпечаток», «Проверить»;
     - в центре — плоскость XY в координатах UJIndoorLoc;
     - под ней — строки итога проверки, внизу — строка состояния.
     """
@@ -33,11 +33,11 @@ class FnnCheckView(View):
         self.class_var = tk.StringVar()
         ## @brief Список классов.
         self.class_box = self.add_combobox(bar, self.class_var, 6, padx=(2, 10))
-        self.add_label(bar, "Вариант:")
-        ## @brief Выбранный вариант уровня 2.
-        self.variant_var = tk.StringVar()
-        ## @brief Список вариантов.
-        self.variant_box = self.add_combobox(bar, self.variant_var, 24, padx=(2, 10))
+        self.add_label(bar, "Метод:")
+        ## @brief Выбранный метод уровня 2.
+        self.method_var = tk.StringVar()
+        ## @brief Список методов.
+        self.method_box = self.add_combobox(bar, self.method_var, 22, padx=(2, 10))
         self.add_label(bar, "Отпечаток (запись):")
         ## @brief Выбранная запись проверочной выборки.
         self.row_var = tk.StringVar()
@@ -72,12 +72,12 @@ class FnnCheckView(View):
         """
         self.class_box.configure(values=list(labels))
 
-    def set_variants(self, names: Sequence[str]) -> None:
+    def set_methods(self, names: Sequence[str]) -> None:
         """!
-        @brief Список вариантов уровня 2.
+        @brief Список методов уровня 2.
         @param names Названия.
         """
-        self.variant_box.configure(values=list(names))
+        self.method_box.configure(values=list(names))
 
     def set_rows(self, rows: Sequence[int]) -> None:
         """!

@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """!
 @file fnn_controller.py
-@brief Контроллер окна «БНС» (класс через SVD, зона через БНС).
+@brief Контроллер окна «БНС» (класс через SVD, комната через ядра БНС).
 """
 
 import os
@@ -29,7 +29,7 @@ class FnnController(Controller):
     ## @brief Период опроса модели, мс.
     POLL_MS = 100
     ## @brief Имена PNG-файлов вкладок (в порядке FnnPlotter.TITLES).
-    FILE_NAMES = ["fnn_01_accuracy", "fnn_02_per_class"]
+    FILE_NAMES = ["fnn_01_accuracy", "fnn_02_degree", "fnn_03_per_class"]
 
     def __init__(self, model: FnnModel, view: FnnView):
         """!
@@ -44,9 +44,9 @@ class FnnController(Controller):
         ## @brief Окно «Проверка отпечатка» (одно на окно «БНС»).
         self.checker: Optional[FnnCheckController] = None
         cfg = model.cfg
-        view.zone_var.set(cfg.rooms_per_zone)
         view.rank_var.set(cfg.rank)
-        view.templates_var.set(cfg.templates_per_zone)
+        view.degree_var.set(cfg.degree)
+        view.kernel_norm = cfg.kernel_norm
         view.split = cfg.split
         view.bind_commands(self.run, self.open_check, self.save_report, self.save_png)
         view.on_close(self.close)
@@ -82,17 +82,19 @@ class FnnController(Controller):
         if self.model.running:
             return
         try:
-            zone = int(self.view.zone_var.get())
             rank = int(self.view.rank_var.get())
-            templates = int(self.view.templates_var.get())
+            degree = int(self.view.degree_var.get())
         except (ValueError, tk.TclError) as exc:
             self.view.show_error("Параметры", f"Неверное число: {exc}")
             return
-        if zone < 1 or rank < 1 or templates < 1:
-            self.view.show_error("Параметры", "Числа должны быть не меньше 1.")
+        if rank < 1:
+            self.view.show_error("Параметры", "Ранг SVD должен быть не меньше 1.")
             return
-        self.model.cfg = FnnConfig(rooms_per_zone=zone, rank=rank, split=self.view.split,
-                                   templates_per_zone=templates)
+        if not 0 <= degree <= 3:
+            self.view.show_error("Параметры", "Степень d — от 0 до 3.")
+            return
+        self.model.cfg = FnnConfig(rank=rank, degree=degree, kernel_norm=self.view.kernel_norm,
+                                   split=self.view.split)
         self.model.start()
         self._start_polling()
 

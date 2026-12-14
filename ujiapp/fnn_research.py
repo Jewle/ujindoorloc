@@ -1,33 +1,35 @@
 # -*- coding: utf-8 -*-
 """!
 @file fnn_research.py
-@brief Двухуровневая локализация: класс (здание + этаж) через SVD-подпространства,
-зона из соседних комнат внутри класса через быструю нейронную сеть (БНС).
+@brief Двухуровневая локализация: класс (здание + этаж) через
+SVD-подпространства, комната внутри класса через ортогональные ядра
+мультипликативного разложения (алгоритм А. Ю. Дорогова).
 
 @details Схема:
   1. trainingData делится на обучающую и проверочную части: по людям
      (в каждой комнате измерения одного человека уходят в проверку) или
      случайно внутри каждой комнаты;
-  2. комнаты каждого класса объединяются в зоны по координатам центров;
-  3. уровень 1: SVD-базис ранга r для каждого класса, класс отпечатка —
+  2. уровень 1: SVD-базис ранга r для каждого класса, класс отпечатка —
      подпространство с наибольшей энергией проекции;
-  4. уровень 2: для каждого класса берутся WAP, видимые на этаже, вход
-     дополняется нулями до 4^k; модели зон раскладываются на сомножители и
-     становятся ядрами пирамидальной БНС с выходом на каждую модель; зона
-     отпечатка — выход с наибольшим значением;
-  5. варианты моделей зон: средний эталон, медиана сомножителей отдельных
-     измерений, несколько эталонов на зону; для сравнения — 1-NN.
+  3. уровень 2: для каждого класса берутся WAP, видимые в обучении на
+     этаже, вход дополняется нулями до 4^n и нормируется к единичной длине;
+     для каждой комнаты (здание, этаж, SPACEID) по её измерениям строятся
+     ортогональные ядра и строки H степени не выше d; комната отпечатка —
+     комната с наибольшей энергией проекции, проекция считается послойно;
+  4. для сравнения: SVD измерений комнаты того же ранга, средний эталон
+     комнаты, ближайший сосед.
 
 Основные классы:
 - FnnConfig — параметры;
 - TrainTestSplit — деление trainingData;
-- VariantResult — итог одного варианта уровня 2;
+- MethodResult — итог одного метода уровня 2;
+- DegreeRow — точность ядер и SVD комнаты при степени d;
 - FnnReport — итог эксперимента;
-- FloorLocalizer — уровень 2 для одного класса;
+- RoomLocalizer — уровень 2 для одного класса;
 - CheckResult, FnnSystem — проверка одного отпечатка обученной системой;
 - FnnStudy — эксперимент целиком.
 
-Формулы разложения и БНС — в fnn_core, SVD — в math_core.
+Формулы разложения и ядер — в fnn_core, SVD уровня 1 — в math_core.
 """
 
 from dataclasses import dataclass, field
@@ -37,16 +39,22 @@ from typing import Callable, Dict, List, Optional, Tuple
 import numpy as np
 
 from .data import RssiNormalizer, UjiDataset
-from .fnn_core import (CosineKMeans, FactorBases, MultiplicativeDecomposition,
-                       PyramidFnn, RoomZoning)
+from .fnn_core import (NORM_LEN, NORM_SUM, FactorBases, GradedIndex, OrthogonalKernels,
+                       ProjectionEnergy, RoomBases)
 from .math_core import SubspaceClassifier
 
-## @brief Название варианта «средний эталон зоны».
-MEAN = "A. Средний эталон"
-## @brief Название варианта «медиана сомножителей».
-MEDIAN = "B. Медиана сомножителей"
-## @brief Название варианта «ближайший сосед».
+## @brief Метод «ортогональные ядра, строки H».
+KERNELS = "A. Ядра Дорогова (H)"
+## @brief Метод «SVD измерений комнаты».
+SVD = "B. SVD комнаты"
+## @brief Метод «средний эталон комнаты».
+MEAN = "C. Средний эталон"
+## @brief Метод «ближайший сосед».
 NN = "D. Ближайший сосед"
+## @brief Методы уровня 2 по порядку.
+METHODS = (KERNELS, SVD, MEAN, NN)
+## @brief Подписи нормировок ядер.
+NORM_TITLES = {NORM_LEN: "длина 1", NORM_SUM: "сумма 1"}
 
 
 @dataclass
@@ -54,37 +62,20 @@ class FnnConfig:
     """!
     @brief Параметры эксперимента.
     """
-    ## @brief Комнат в зоне (1 — каждая комната отдельно).
-    rooms_per_zone: int = 4
     ## @brief Ранг SVD уровня 1.
     rank: int = 5
+    ## @brief Степень d: строки H с |k| <= d.
+    degree: int = 1
+    ## @brief Нормировка ядер разложения: NORM_LEN или NORM_SUM.
+    kernel_norm: str = NORM_LEN
     ## @brief Деление: "user" — по людям, "random" — случайно в комнате.
     split: str = "user"
     ## @brief Доля обучения при случайном делении.
     train_share: float = 0.7
-    ## @brief Эталонов на зону в варианте с несколькими эталонами (1 — вариант выключен).
-    templates_per_zone: int = 2
-    ## @brief Значение вместо нуля перед разложением отдельных измерений.
+    ## @brief Значение вместо нуля перед разложением измерений комнаты.
     eps: float = 1e-3
     ## @brief Зерно генератора случайных чисел.
     seed: int = 0
-
-    def multi_name(self) -> str:
-        """!
-        @brief Название варианта с несколькими эталонами на зону.
-        @return Строка.
-        """
-        return f"C. Эталонов на зону: {self.templates_per_zone}"
-
-    def variant_names(self) -> List[str]:
-        """!
-        @brief Названия вариантов уровня 2 по порядку.
-        @return Список строк.
-        """
-        names = [MEAN, MEDIAN]
-        if self.templates_per_zone > 1:
-            names.append(self.multi_name())
-        return names + [NN]
 
 
 class TrainTestSplit:
@@ -128,26 +119,45 @@ class TrainTestSplit:
 
 
 @dataclass
-class VariantResult:
+class MethodResult:
     """!
-    @brief Итог одного варианта уровня 2.
+    @brief Итог одного метода уровня 2.
     """
     ## @brief Название.
     name: str
-    ## @brief Доля верных зон, когда класс задан верно.
+    ## @brief Строк базиса комнаты (для 1-NN — 0).
+    rank: int
+    ## @brief Доля верных комнат, когда класс задан верно.
     acc_given_class: float
-    ## @brief Доля верных зон после уровня 1 (класс и зона верны).
+    ## @brief Доля верных комнат после уровня 1 (класс и комната верны).
     acc_end_to_end: float
-    ## @brief Медиана расстояния до центра выбранной зоны, м (после уровня 1).
+    ## @brief Медиана расстояния до центра выбранной комнаты, м (после уровня 1).
     median_error_m: float
-    ## @brief Среднее число умножений на отпечаток.
+    ## @brief Среднее число умножений уровня 2 на отпечаток (для 1-NN — S·N).
     multiplications: float
-    ## @brief Среднее число умножений прямым способом (матрица моделей).
-    direct_multiplications: float
-    ## @brief Время на отпечаток, мкс.
+    ## @brief Время уровня 2 на отпечаток, мкс.
     time_us: float
     ## @brief Точность при верном классе по каждому классу.
     per_class: Dict[int, float] = field(default_factory=dict)
+
+
+@dataclass
+class DegreeRow:
+    """!
+    @brief Точность ядер и SVD комнаты при одной степени d (класс задан верно).
+    """
+    ## @brief Степень d.
+    degree: int
+    ## @brief Число строк r(d).
+    rank: int
+    ## @brief Точность строк H.
+    acc_kernels: float
+    ## @brief Точность SVD комнаты того же ранга.
+    acc_svd: float
+    ## @brief Умножений послойной проекции на одну комнату.
+    layered: int
+    ## @brief Умножений прямой проекции на одну комнату: r·N + r.
+    direct: int
 
 
 @dataclass
@@ -163,12 +173,12 @@ class FnnReport:
     n_test: int = 0
     ## @brief Всего комнат.
     n_rooms: int = 0
-    ## @brief Всего зон.
-    n_zones: int = 0
-    ## @brief Наименьшее и наибольшее число комнат в зоне.
-    zone_size_range: Tuple[int, int] = (0, 0)
-    ## @brief Медиана расстояния от измерения до центра его зоны, м.
-    zone_radius_m: float = 0.0
+    ## @brief Комнат, измерения которых есть в проверке.
+    n_test_rooms: int = 0
+    ## @brief Медиана расстояния от измерения проверки до центра его комнаты, м.
+    room_radius_m: float = 0.0
+    ## @brief Длина входа уровня 2 (одинакова у всех классов) или 0.
+    length: int = 0
     ## @brief Точность уровня 1 по классу.
     level1_acc: float = 0.0
     ## @brief Точность уровня 1 по зданию.
@@ -177,10 +187,14 @@ class FnnReport:
     level1_mults: int = 0
     ## @brief Точность уровня 1 по классам.
     level1_per_class: Dict[int, float] = field(default_factory=dict)
-    ## @brief Итоги вариантов уровня 2.
-    variants: List[VariantResult] = field(default_factory=list)
-    ## @brief Наибольшее расхождение выходов БНС и прямых скалярных произведений.
+    ## @brief Итоги методов уровня 2.
+    methods: List[MethodResult] = field(default_factory=list)
+    ## @brief Точность по степеням d.
+    degrees: List[DegreeRow] = field(default_factory=list)
+    ## @brief Наибольшее расхождение послойной и прямой проекции.
     max_check_error: float = 0.0
+    ## @brief Наибольшее отклонение H·Hᵀ от единичной матрицы.
+    max_orth_error: float = 0.0
     ## @brief Обученная система для проверки отдельных отпечатков.
     system: Optional["FnnSystem"] = None
     ## @brief Строки текстового отчёта.
@@ -189,70 +203,76 @@ class FnnReport:
     total_time: float = 0.0
 
 
-class FloorLocalizer:
+class RoomLocalizer:
     """!
-    @brief Уровень 2 для одного класса: модели зон и сети БНС.
+    @brief Уровень 2 для одного класса: базисы комнат и распознавание.
 
     @details Признаки — WAP, видимые в обучении на этом этаже, упорядоченные
-    по зоне, где их средний уровень наибольший; вход дополняется нулями до
-    4^k и нормируется к единичной длине. Для каждого варианта строится своя
-    PyramidFnn.
+    по комнате, где их средний уровень наибольший, внутри — по убыванию
+    этого уровня; вход дополняется нулями до 4^n и нормируется к единичной
+    длине. Для каждой комнаты хранятся ядра, строки H степени до max_degree,
+    SVD-базис того же наибольшего ранга и средний эталон.
     """
 
-    def __init__(self, z_train: np.ndarray, zone_train: np.ndarray, cfg: FnnConfig,
-                 rng: np.random.Generator):
+    def __init__(self, z_train: np.ndarray, room_train: np.ndarray, cfg: FnnConfig):
         """!
-        @brief Строит модели зон.
+        @brief Строит базисы комнат.
         @param z_train RSSI обучения в [0, 1] (S x 520).
-        @param zone_train Номер зоны каждого измерения.
+        @param room_train Номер комнаты каждого измерения.
         @param cfg Параметры.
-        @param rng Генератор случайных чисел.
         """
-        zones = np.unique(zone_train)
-        mean = np.array([z_train[zone_train == q].mean(0) for q in zones])
+        ## @brief Комнаты класса.
+        self.rooms = np.unique(room_train)
+        mean = np.array([z_train[room_train == q].mean(0) for q in self.rooms])
         seen = np.flatnonzero(mean.max(0) > 0)
         ## @brief Номера столбцов WAP, подаваемых на вход.
         self.columns = seen[np.lexsort((-mean[:, seen].max(0), mean[:, seen].argmax(0)))]
         ## @brief Основания разрядов входа.
         self.p = FactorBases.for_length(len(self.columns))
+        ## @brief Наибольшая степень d, для которой r(d) = C(d+n, n).
+        self.max_degree = min(3, min(self.p) - 1)
+        ## @brief Степень d метода KERNELS.
+        self.degree = min(cfg.degree, self.max_degree)
         ## @brief Обучающие векторы входа.
         self.x_train = self.prepare(z_train)
-        ## @brief Зона каждого обучающего вектора.
-        self.zone_train = zone_train
-        ## @brief Сеть и номер зоны каждого выхода по вариантам.
-        self.nets: Dict[str, Tuple[PyramidFnn, np.ndarray]] = {}
-
-        t = np.array([self.x_train[zone_train == q].mean(0) for q in zones])
-        t /= np.maximum(np.linalg.norm(t, axis=1, keepdims=True), 1e-12)
-        self.nets[MEAN] = (PyramidFnn.from_templates(t, self.p), zones)
-
-        sets = []
-        for q in zones:
-            med = MultiplicativeDecomposition.median_factors(
-                self.x_train[zone_train == q], self.p, cfg.eps)
-            sets.append(MultiplicativeDecomposition.unit_factors(med, self.p)[0])
-        self.nets[MEDIAN] = (PyramidFnn(sets, self.p), zones)
-
-        if cfg.templates_per_zone > 1:
-            rows, labels = [], []
-            for q in zones:
-                c = CosineKMeans.fit(self.x_train[zone_train == q], cfg.templates_per_zone, rng)
-                rows.append(c)
-                labels.extend([q] * len(c))
-            self.nets[cfg.multi_name()] = (PyramidFnn.from_templates(np.vstack(rows), self.p),
-                                           np.array(labels))
+        ## @brief Комната каждого обучающего вектора.
+        self.room_train = room_train
+        ## @brief Ядра комнат.
+        self.kernels: List[OrthogonalKernels] = []
+        ## @brief Строки H степени до max_degree по комнатам.
+        self.h_rows: List[np.ndarray] = []
+        ## @brief SVD-базисы комнат наибольшего ранга.
+        self.svd_rows: List[np.ndarray] = []
+        ## @brief Средние эталоны комнат (1 x N).
+        self.templates: List[np.ndarray] = []
+        rmax = GradedIndex.count(self.max_degree, self.p)
+        for q in self.rooms:
+            x = self.x_train[room_train == q]
+            k = OrthogonalKernels(x, self.p, cfg.kernel_norm, cfg.eps)
+            self.kernels.append(k)
+            self.h_rows.append(k.basis(self.max_degree))
+            self.svd_rows.append(RoomBases.svd(x, rmax))
+            self.templates.append(RoomBases.mean_template(x))
 
     @property
     def length(self) -> int:
         """!
-        @brief Длина входа сети.
+        @brief Длина входа N.
         @return prod(p).
         """
         return int(np.prod(self.p))
 
+    def rank(self, d: int) -> int:
+        """!
+        @brief Число строк r(d).
+        @param d Степень.
+        @return r(d).
+        """
+        return GradedIndex.count(d, self.p)
+
     def prepare(self, z: np.ndarray) -> np.ndarray:
         """!
-        @brief Перевод RSSI в [0, 1] во вход сети.
+        @brief Перевод RSSI в [0, 1] во вход уровня 2.
         @param z Матрица (S x 520).
         @return Матрица (S x N), строки единичной длины.
         """
@@ -262,41 +282,92 @@ class FloorLocalizer:
         n[n == 0] = 1.0
         return out / n
 
-    def predict(self, name: str, x: np.ndarray) -> np.ndarray:
+    def bases(self, name: str, d: int) -> List[np.ndarray]:
         """!
-        @brief Зона для подготовленных входов.
-        @param name Вариант (из FnnConfig.variant_names()).
+        @brief Базисы комнат метода при степени d.
+        @param name KERNELS, SVD или MEAN.
+        @param d Степень.
+        @return Список матриц (r x N).
+        """
+        r = self.rank(d)
+        if name == KERNELS:
+            return [h[:r] for h in self.h_rows]
+        if name == SVD:
+            return [s[:r] for s in self.svd_rows]
+        return self.templates
+
+    def energies_layered(self, x: np.ndarray) -> np.ndarray:
+        """!
+        @brief Энергии проекции на строки H степени degree, проекция по слоям.
         @param x Матрица (S x N) после prepare().
-        @return Номера зон.
+        @return Матрица (S x число комнат).
+        """
+        return np.column_stack([ProjectionEnergy.from_coefficients(k.project(x, self.degree)[0])
+                                for k in self.kernels])
+
+    def predict(self, name: str, x: np.ndarray, d: Optional[int] = None) -> np.ndarray:
+        """!
+        @brief Комната для подготовленных входов.
+        @param name Метод из METHODS.
+        @param x Матрица (S x N) после prepare().
+        @param d Степень для KERNELS и SVD; None — degree, KERNELS по слоям.
+        @return Номера комнат.
         """
         if name == NN:
-            return self.zone_train[np.argmax(x @ self.x_train.T, axis=1)]
-        net, labels = self.nets[name]
-        return labels[np.argmax(net.forward(x), axis=1)]
+            return self.room_train[np.argmax(x @ self.x_train.T, axis=1)]
+        if name == KERNELS and d is None:
+            e = self.energies_layered(x)
+        else:
+            e = ProjectionEnergy.energies(x, self.bases(name, self.degree if d is None else d))
+        return self.rooms[np.argmax(e, axis=1)]
 
-    def check(self, name: str, x: np.ndarray) -> float:
+    def check(self, x: np.ndarray) -> float:
         """!
-        @brief Расхождение выходов сети и прямых скалярных произведений с моделями.
-        @param name Вариант.
+        @brief Расхождение послойной и прямой проекции на строки H.
         @param x Матрица (S x N) после prepare().
-        @return Наибольшее отклонение; для 1-NN — 0.
+        @return Наибольшее отклонение коэффициентов.
         """
-        if name == NN or not len(x):
-            return 0.0
-        net, _ = self.nets[name]
-        return float(np.abs(net.forward(x) - x @ net.models().T).max())
+        r = self.rank(self.degree)
+        err = 0.0
+        for k, h in zip(self.kernels, self.h_rows):
+            c = k.project(x, self.degree)[0]
+            err = max(err, float(np.abs(c - x @ h[:r].T).max()))
+        return err
 
-    def cost(self, name: str) -> Tuple[int, int]:
+    def orthogonality(self) -> float:
         """!
-        @brief Умножений на один отпечаток.
-        @param name Вариант.
-        @return (сетью, прямым умножением); для 1-NN оба равны S·N.
+        @brief Наибольшее отклонение H·Hᵀ от единичной матрицы по комнатам.
+        @return Число.
+        """
+        eye = np.eye(self.length)
+        return max(float(np.abs(h @ h.T - eye).max())
+                   for h in (k.matrix() for k in self.kernels))
+
+    def rank_used(self, name: str) -> int:
+        """!
+        @brief Наибольшее число строк базиса комнаты у метода.
+        @param name Метод.
+        @return r (для SVD не больше числа измерений комнаты; для 1-NN — 0).
         """
         if name == NN:
-            n = self.x_train.size
-            return n, n
-        net, _ = self.nets[name]
-        return net.multiplications(), net.direct_multiplications()
+            return 0
+        return max(len(b) for b in self.bases(name, self.degree))
+
+    def cost(self, name: str) -> int:
+        """!
+        @brief Умножений уровня 2 на один отпечаток (все комнаты класса).
+        @param name Метод.
+        @return KERNELS: R·(послойная проекция + r); SVD: Σ(r_i·N + r_i);
+        MEAN: R·N; NN: S·N.
+        """
+        if name == NN:
+            return int(self.x_train.size)
+        if name == KERNELS:
+            return len(self.kernels) * self.kernels[0].layered_multiplications(self.degree)
+        if name == MEAN:
+            return len(self.rooms) * self.length
+        return sum(OrthogonalKernels.direct_multiplications(len(b), self.length)
+                   for b in self.bases(SVD, self.degree))
 
 
 @dataclass
@@ -306,19 +377,19 @@ class CheckResult:
     """
     ## @brief Номер записи в trainingData.
     row: int
-    ## @brief Вариант уровня 2.
-    variant: str
+    ## @brief Метод уровня 2.
+    method: str
     ## @brief Истинный класс.
     true_class: int
     ## @brief Класс по уровню 1.
     pred_class: int
-    ## @brief Истинная зона (класс·1000 + номер зоны в классе).
-    true_zone: int
-    ## @brief Зона по уровню 2 в сети класса уровня 1.
-    pred_zone: int
+    ## @brief Истинная комната (класс·1000 + SPACEID).
+    true_room: int
+    ## @brief Комната по уровню 2 в классе уровня 1.
+    pred_room: int
     ## @brief Истинная точка (LONGITUDE, LATITUDE), м.
     true_xy: np.ndarray
-    ## @brief Оценка: центр зоны pred_zone, м.
+    ## @brief Оценка: центр комнаты pred_room, м.
     est_xy: np.ndarray
     ## @brief Расстояние между истинной точкой и оценкой, м.
     error_m: float
@@ -329,32 +400,30 @@ class FnnSystem:
     @brief Обученная двухуровневая система: проверка отдельных отпечатков
     проверочной выборки.
 
-    @details Класс берётся по уровню 1 (SVD), зона — по сети уровня 2
-    этого класса, оценка положения — центр выбранной зоны по обучающим
+    @details Класс берётся по уровню 1 (SVD), комната — по уровню 2 этого
+    класса, оценка положения — центр выбранной комнаты по обучающим
     измерениям.
     """
 
-    def __init__(self, z: np.ndarray, cls: np.ndarray, zone: np.ndarray, xy: np.ndarray,
+    def __init__(self, z: np.ndarray, cls: np.ndarray, room: np.ndarray, xy: np.ndarray,
                  test_idx: np.ndarray, pred_cls: np.ndarray,
-                 localizers: Dict[int, FloorLocalizer], centers: Dict[int, np.ndarray],
-                 variants: List[str]):
+                 localizers: Dict[int, RoomLocalizer], centers: Dict[int, np.ndarray]):
         """!
         @brief Сохраняет обученную систему.
         @param z RSSI в [0, 1] всех измерений.
         @param cls Класс каждого измерения.
-        @param zone Зона каждого измерения.
+        @param room Комната каждого измерения.
         @param xy Координаты измерений, м.
         @param test_idx Номера записей проверки.
         @param pred_cls Класс уровня 1 для записей test_idx.
         @param localizers Уровень 2 по классам.
-        @param centers Центр каждой зоны по обучению.
-        @param variants Названия вариантов уровня 2.
+        @param centers Центр каждой комнаты по обучению.
         """
-        self._z, self._cls, self._zone, self._xy = z, cls, zone, xy
+        self._z, self._cls, self._room, self._xy = z, cls, room, xy
         self._pred = dict(zip(test_idx.tolist(), pred_cls.tolist()))
         self._loc, self._centers = localizers, centers
-        ## @brief Названия вариантов уровня 2.
-        self.variants = list(variants)
+        ## @brief Названия методов уровня 2.
+        self.methods = list(METHODS)
         ## @brief Классы, у которых есть записи проверки.
         self.classes = sorted({int(c) for c in cls[test_idx]})
         self._test_idx = test_idx
@@ -377,20 +446,28 @@ class FnnSystem:
         return (float(p[:, 0].min()), float(p[:, 0].max()),
                 float(p[:, 1].min()), float(p[:, 1].max()))
 
-    def check(self, row: int, variant: str) -> CheckResult:
+    def room_centers(self, c: int) -> np.ndarray:
+        """!
+        @brief Центры комнат класса по обучению.
+        @param c Метка класса.
+        @return Матрица (R x 2), м.
+        """
+        return np.array([self._centers[int(q)] for q in self._loc[c].rooms])
+
+    def check(self, row: int, method: str) -> CheckResult:
         """!
         @brief Локализация одной записи проверки.
         @param row Номер записи в trainingData.
-        @param variant Вариант уровня 2.
+        @param method Метод уровня 2.
         @return CheckResult.
         """
         pc = int(self._pred[row])
         loc = self._loc[pc]
-        q = int(loc.predict(variant, loc.prepare(self._z[row:row + 1]))[0])
+        q = int(loc.predict(method, loc.prepare(self._z[row:row + 1]))[0])
         est = np.asarray(self._centers[q], dtype=float)
         true = self._xy[row].astype(float)
-        return CheckResult(row=row, variant=variant, true_class=int(self._cls[row]),
-                           pred_class=pc, true_zone=int(self._zone[row]), pred_zone=q,
+        return CheckResult(row=row, method=method, true_class=int(self._cls[row]),
+                           pred_class=pc, true_room=int(self._room[row]), pred_room=q,
                            true_xy=true, est_xy=est,
                            error_m=float(np.linalg.norm(est - true)))
 
@@ -432,6 +509,8 @@ class FnnStudy:
         """
         t0 = perf_counter()
         cfg, ds, rep = self.cfg, self.ds, self.report
+        if cfg.kernel_norm not in NORM_TITLES:
+            raise ValueError(f"Неизвестная нормировка ядер: {cfg.kernel_norm}")
         rng = np.random.default_rng(cfg.seed)
         space_col = ds.meta_column("SPACEID")
         if space_col is None:
@@ -455,95 +534,83 @@ class FnnStudy:
             train = TrainTestSplit.random(room, cfg.train_share, rng)
             split_text = f"случайно в каждой комнате, обучение {cfg.train_share:.0%}"
         test = ~train
+        if not test.any():
+            raise ValueError("Проверочная выборка пуста: в комнатах нет второго человека")
         rep.n_train, rep.n_test = int(train.sum()), int(test.sum())
         rep.n_rooms = len(np.unique(room))
-        self.log("Двухуровневая локализация: класс через SVD, зона через БНС")
+        rep.n_test_rooms = len(np.unique(room[test]))
+        self.log("Двухуровневая локализация: класс через SVD, комната через ядра БНС")
         self.log(f"Деление: {split_text}")
         self.log(f"  обучение {rep.n_train}, проверка {rep.n_test}, "
-                 f"комнат {rep.n_rooms}, из них в проверке {len(np.unique(room[test]))}")
-
-        zone = self._make_zones(cls, room, xy, train, rng)
-        centers = {q: xy[train & (zone == q)].mean(0) for q in np.unique(zone[train])}
-        own = np.linalg.norm(np.array([centers[q] for q in zone[test]]) - xy[test], axis=1)
-        rep.zone_radius_m = float(np.median(own))
-        self.log(f"Зоны: по {cfg.rooms_per_zone} комн., всего {rep.n_zones}, "
-                 f"комнат в зоне от {rep.zone_size_range[0]} до {rep.zone_size_range[1]}, "
-                 f"до центра своей зоны (медиана) {rep.zone_radius_m:.1f} м")
+                 f"комнат {rep.n_rooms}, из них в проверке {rep.n_test_rooms}")
+        centers = {int(q): xy[train & (room == q)].mean(0) for q in np.unique(room[train])}
+        own = np.linalg.norm(np.array([centers[int(q)] for q in room[test]]) - xy[test], axis=1)
+        rep.room_radius_m = float(np.median(own))
+        self.log(f"  до центра своей комнаты (медиана) {rep.room_radius_m:.1f} м")
 
         pred_cls = self._level1(xn, cls, train, test)
 
         self.log("")
-        self.log("Уровень 2: зона внутри класса, БНС (WAP этажа, вход 4^k)")
-        classes = np.unique(cls)
-        localizers: Dict[int, FloorLocalizer] = {}
-        for c in classes:
+        self.log(f"Уровень 2: комната внутри класса, ядра нормированы: "
+                 f"{NORM_TITLES[cfg.kernel_norm]}, нули → {cfg.eps:g}")
+        localizers: Dict[int, RoomLocalizer] = {}
+        for c in np.unique(cls):
             m = train & (cls == c)
-            localizers[int(c)] = FloorLocalizer(z[m], zone[m], cfg, rng)
-            loc = localizers[int(c)]
-            self.log(f"  класс {c // 10}/{c % 10}: зон {len(np.unique(zone[m]))}, "
+            loc = RoomLocalizer(z[m], room[m], cfg)
+            localizers[int(c)] = loc
+            rep.max_orth_error = max(rep.max_orth_error, loc.orthogonality())
+            self.log(f"  класс {c // 10}/{c % 10}: комнат {len(loc.rooms)}, "
                      f"WAP {len(loc.columns)}, вход {loc.length} = {'·'.join(map(str, loc.p))}")
+        lengths = {loc.length for loc in localizers.values()}
+        rep.length = lengths.pop() if len(lengths) == 1 else 0
+        loc0 = next(iter(localizers.values()))
+        d = loc0.degree
+        self.log(f"  степень d = {d}: строк H на комнату r = {loc0.rank(d)}")
 
         test_idx = np.flatnonzero(test)
         self.log("")
-        head = (f"{'Модель зоны':24s} {'A_кл, %':>8s} {'A_скв, %':>9s} "
-                f"{'d_мед, м':>9s} {'M_БНС':>8s} {'t, мкс':>7s}")
+        head = (f"{'Метод уровня 2':22s} {'r':>3s} {'A_кл, %':>8s} {'A_скв, %':>9s} "
+                f"{'d_мед, м':>9s} {'M':>8s} {'t, мкс':>8s}")
         self.log(head)
         self.log("-" * len(head))
-        for name in cfg.variant_names():
-            res = self._variant(name, localizers, z, cls, zone, pred_cls, test_idx, xy, centers)
-            rep.variants.append(res)
-            m_fnn = "—" if name == NN else f"{res.multiplications:.0f}"
-            self.log(f"{name:24s} {100 * res.acc_given_class:8.1f} {100 * res.acc_end_to_end:9.1f} "
-                     f"{res.median_error_m:9.1f} {m_fnn:>8s} {res.time_us:7.1f}")
+        for name in METHODS:
+            res = self._method(name, localizers, z, cls, room, pred_cls, test_idx, xy, centers)
+            rep.methods.append(res)
+            m_txt = "—" if name == NN else f"{res.multiplications:.0f}"
+            r_txt = "—" if name == NN else str(res.rank)
+            self.log(f"{name:22s} {r_txt:>3s} {100 * res.acc_given_class:8.1f} "
+                     f"{100 * res.acc_end_to_end:9.1f} {res.median_error_m:9.1f} "
+                     f"{m_txt:>8s} {res.time_us:8.1f}")
+
+        self._degrees(localizers, z, cls, room, test_idx)
+
         self.log("")
         self.log("Обозначения (по проверочной выборке J):")
-        self.log("  A_кл   — доля отпечатков с верной зоной, когда класс")
-        self.log("           (здание, этаж) задан истинным;")
+        self.log("  r      — строк базиса комнаты (для SVD — не больше числа")
+        self.log("           измерений комнаты);")
+        self.log("  A_кл   — доля отпечатков с верной комнатой, когда класс")
+        self.log("           (здание+этаж) задан истинным;")
         self.log("  A_скв  — доля отпечатков, у которых уровень 1 (SVD) дал верный класс")
-        self.log("           и уровень 2 дал верную зону;")
-        self.log("  d_мед  — медиана расстояния от точки измерения до центра выбранной зоны")
-        self.log("           (класс по уровню 1);")
-        self.log("  M_БНС  — среднее число умножений сети уровня 2 на один отпечаток;")
-        self.log("           для ближайшего соседа не определено (—);")
+        self.log("           и уровень 2 дал верную комнату;")
+        self.log("  d_мед  — медиана расстояния от точки измерения до центра выбранной")
+        self.log("           комнаты (класс по уровню 1);")
+        self.log("  M      — среднее число умножений уровня 2 на один отпечаток по всем")
+        self.log("           комнатам класса; для ядер — послойная проекция (БНС);")
         self.log("  t      — время уровня 2 на один отпечаток, мкс.")
-        rep.system = FnnSystem(z, cls, zone, xy, test_idx, pred_cls, localizers, centers,
-                               cfg.variant_names())
-        self.log(f"Проверка: выходы БНС = скалярные произведения с моделями, "
+        self.log("")
+        self.log(f"Проверка: послойная проекция = прямое умножение на строки H, "
                  f"расхождение не больше {rep.max_check_error:.1e}")
+        self.log(f"Проверка: H·Hᵀ = I, отклонение не больше {rep.max_orth_error:.1e}")
+        rep.system = FnnSystem(z, cls, room, xy, test_idx, pred_cls, localizers, centers)
         rep.total_time = perf_counter() - t0
         self.log(f"Время расчёта {rep.total_time:.1f} с")
         return rep
-
-    def _make_zones(self, cls: np.ndarray, room: np.ndarray, xy: np.ndarray,
-                    train: np.ndarray, rng: np.random.Generator) -> np.ndarray:
-        """!
-        @brief Номер зоны каждого измерения (класс·1000 + зона).
-        @param cls Класс каждого измерения.
-        @param room Комната каждого измерения.
-        @param xy Координаты измерений.
-        @param train Маска обучения.
-        @param rng Генератор.
-        @return Вектор номеров зон.
-        """
-        rep = self.report
-        zone = np.zeros_like(room)
-        sizes = []
-        for c in np.unique(cls):
-            rooms = np.unique(room[cls == c])
-            ctr = np.array([xy[room == r].mean(0) for r in rooms])
-            lab = RoomZoning.zones(ctr, self.cfg.rooms_per_zone, rng)
-            for r, q in zip(rooms, lab):
-                zone[room == r] = c * 1000 + q
-            sizes.extend(np.bincount(lab).tolist())
-        rep.n_zones = len(sizes)
-        rep.zone_size_range = (int(min(sizes)), int(max(sizes)))
-        return zone
 
     def _level1(self, xn: np.ndarray, cls: np.ndarray, train: np.ndarray,
                 test: np.ndarray) -> np.ndarray:
         """!
         @brief Уровень 1: класс через SVD-подпространства ранга r.
-        @param xn Нормированные отпечатки (N x 520).
+        @param xn Нормированные отпечатки (S x 520).
         @param cls Класс каждого измерения.
         @param train Маска обучения.
         @param test Маска проверки.
@@ -559,32 +626,32 @@ class FnnStudy:
         rep.level1_per_class = {int(c): float((pred[true == c] == c).mean())
                                 for c in np.unique(true)}
         self.log("")
-        self.log(f"Уровень 1: класс через SVD, r = {r}, все {xn.shape[1]} WAP")
+        self.log(f"Уровень 1: класс (здание+этаж) через SVD, r = {r}, все {xn.shape[1]} WAP")
         self.log(f"  класс верно {100 * rep.level1_acc:.2f} %, здание "
                  f"{100 * rep.level1_building:.2f} %, умножений {rep.level1_mults}")
         return pred
 
-    def _variant(self, name: str, localizers: Dict[int, FloorLocalizer], z: np.ndarray,
-                 cls: np.ndarray, zone: np.ndarray, pred_cls: np.ndarray,
-                 test_idx: np.ndarray, xy: np.ndarray,
-                 centers: Dict[int, np.ndarray]) -> VariantResult:
+    def _method(self, name: str, localizers: Dict[int, RoomLocalizer], z: np.ndarray,
+                cls: np.ndarray, room: np.ndarray, pred_cls: np.ndarray,
+                test_idx: np.ndarray, xy: np.ndarray,
+                centers: Dict[int, np.ndarray]) -> MethodResult:
         """!
-        @brief Один вариант уровня 2 на всей проверке.
-        @param name Вариант.
+        @brief Один метод уровня 2 на всей проверке.
+        @param name Метод.
         @param localizers Уровень 2 по классам.
         @param z RSSI в [0, 1].
         @param cls Класс каждого измерения.
-        @param zone Зона каждого измерения.
+        @param room Комната каждого измерения.
         @param pred_cls Класс уровня 1 для измерений проверки.
         @param test_idx Номера измерений проверки.
         @param xy Координаты измерений.
-        @param centers Центр каждой зоны по обучению.
-        @return VariantResult.
+        @param centers Центр каждой комнаты по обучению.
+        @return MethodResult.
         """
-        true_cls, true_zone = cls[test_idx], zone[test_idx]
+        true_cls, true_room = cls[test_idx], room[test_idx]
         given = np.zeros(len(test_idx), dtype=int)
         e2e = np.zeros(len(test_idx), dtype=int)
-        mults = direct = 0.0
+        mults = 0.0
         elapsed = 0.0
         per_class = {}
         for c, loc in localizers.items():
@@ -594,20 +661,59 @@ class FnnStudy:
                 t = perf_counter()
                 given[sel] = loc.predict(name, x)
                 elapsed += perf_counter() - t
-                self.report.max_check_error = max(self.report.max_check_error,
-                                                  loc.check(name, x))
-                per_class[c] = float((given[sel] == true_zone[sel]).mean())
+                if name == KERNELS:
+                    self.report.max_check_error = max(self.report.max_check_error,
+                                                      loc.check(x))
+                per_class[c] = float((given[sel] == true_room[sel]).mean())
             sel = pred_cls == c
             if sel.any():
                 e2e[sel] = loc.predict(name, loc.prepare(z[test_idx[sel]]))
-                m, d = loc.cost(name)
-                mults += m * sel.sum()
-                direct += d * sel.sum()
+                mults += loc.cost(name) * sel.sum()
         n = len(test_idx)
-        dist = np.linalg.norm(np.array([centers[q] for q in e2e]) - xy[test_idx], axis=1)
-        return VariantResult(name=name,
-                             acc_given_class=float((given == true_zone).mean()),
-                             acc_end_to_end=float((e2e == true_zone).mean()),
-                             median_error_m=float(np.median(dist)),
-                             multiplications=mults / n, direct_multiplications=direct / n,
-                             time_us=1e6 * elapsed / n, per_class=per_class)
+        dist = np.linalg.norm(np.array([centers[int(q)] for q in e2e]) - xy[test_idx], axis=1)
+        rank = max(loc.rank_used(name) for loc in localizers.values())
+        return MethodResult(name=name, rank=rank,
+                            acc_given_class=float((given == true_room).mean()),
+                            acc_end_to_end=float((e2e == true_room).mean()),
+                            median_error_m=float(np.median(dist)),
+                            multiplications=mults / n, time_us=1e6 * elapsed / n,
+                            per_class=per_class)
+
+    def _degrees(self, localizers: Dict[int, RoomLocalizer], z: np.ndarray,
+                 cls: np.ndarray, room: np.ndarray, test_idx: np.ndarray) -> None:
+        """!
+        @brief Точность строк H и SVD комнаты при d = 0 … max_degree (класс задан верно).
+        @param localizers Уровень 2 по классам.
+        @param z RSSI в [0, 1].
+        @param cls Класс каждого измерения.
+        @param room Комната каждого измерения.
+        @param test_idx Номера измерений проверки.
+        """
+        rep = self.report
+        true_cls, true_room = cls[test_idx], room[test_idx]
+        dmax = min(loc.max_degree for loc in localizers.values())
+        loc0 = next(iter(localizers.values()))
+        self.log("")
+        self.log("Степень d (класс задан истинным): строки H и SVD комнаты того же ранга")
+        head = (f"{'d':>2s} {'r':>3s} {'H, %':>7s} {'SVD, %':>7s} "
+                f"{'M_слои':>7s} {'M_прям':>7s}")
+        self.log(head)
+        self.log("-" * len(head))
+        for d in range(dmax + 1):
+            ok_h = ok_s = 0
+            for c, loc in localizers.items():
+                sel = true_cls == c
+                if sel.any():
+                    x = loc.prepare(z[test_idx[sel]])
+                    ok_h += int((loc.predict(KERNELS, x, d) == true_room[sel]).sum())
+                    ok_s += int((loc.predict(SVD, x, d) == true_room[sel]).sum())
+            n = len(test_idx)
+            r = loc0.rank(d)
+            row = DegreeRow(degree=d, rank=r, acc_kernels=ok_h / n, acc_svd=ok_s / n,
+                            layered=loc0.kernels[0].layered_multiplications(d),
+                            direct=OrthogonalKernels.direct_multiplications(r, loc0.length))
+            rep.degrees.append(row)
+            self.log(f"{d:2d} {r:3d} {100 * row.acc_kernels:7.1f} {100 * row.acc_svd:7.1f} "
+                     f"{row.layered:7d} {row.direct:7d}")
+        self.log("M_слои, M_прям — умножений на одну комнату: послойная проекция")
+        self.log(f"(БНС) и прямое умножение на r строк длины {loc0.length} (r·N + r).")
