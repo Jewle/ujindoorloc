@@ -29,7 +29,7 @@ class FnnView(View):
         @param master Главное окно.
         @param plot_titles Названия вкладок графиков.
         """
-        super().__init__(master, "UJIndoorLoc — локализация: класс через SVD, комната через ядра БНС",
+        super().__init__(master, "UJIndoorLoc — локализация комнаты",
                          "1400x860")
         bar = self.make_bar()
         ## @brief Сохранение графиков.
