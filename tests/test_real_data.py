@@ -23,11 +23,13 @@ def subset(real_frame):
 
 def test_real_subset(subset, seed):
     """!
-    @brief Вход 256, при r = 5 по слоям 793 умножения на комнату, прямо 1285;
+    @brief Вход 256, при d = 1 (5 строк H) по слоям 793 умножения на комнату,
+    прямо 1285;
     вычисления точны, точности в допустимых пределах.
     """
     rep = FnnStudy(subset, FnnConfig(seed=seed)).run()
     assert rep.length == 256
+    assert rep.rows_per_room == 5
     assert rep.layered_per_room == 793 and rep.direct_per_room == 1285
     assert rep.max_check_error < 1e-10
     assert rep.max_orth_error < 1e-10

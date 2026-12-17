@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """!
 @file fnn_view.py
-@brief Окно «БНС»: ранг r, консоль и графики двухуровневой локализации.
+@brief Окно «БНС»: ранг r, степень d, консоль и графики двухуровневой локализации.
 """
 
 import tkinter as tk
@@ -16,7 +16,7 @@ class FnnView(View):
     @brief Виджеты окна «БНС».
 
     @details
-    - верхняя панель: «r», «Запустить», справа — «Сохранить отчёт» и
+    - верхняя панель: «r (класс)», «d (комната)», «Запустить», справа — «Сохранить отчёт» и
       «Сохранить графики»;
     - слева — консоль (текстовый отчёт моноширинным шрифтом), справа —
       вкладки графиков;
@@ -37,10 +37,14 @@ class FnnView(View):
         ## @brief Сохранение отчёта.
         self.btn_report = self.add_button(bar, "Сохранить отчёт", None, side=tk.RIGHT, padx=4)
 
-        self.add_label(bar, "r:")
-        ## @brief Ранг r: SVD класса и число строк H комнаты.
+        self.add_label(bar, "r (класс):")
+        ## @brief Ранг r SVD-базиса класса (уровень 1).
         self.rank_var = tk.IntVar(value=5)
         self.add_spinbox(bar, self.rank_var, 1, 50, 1, 4, padx=(2, 10))
+        self.add_label(bar, "d (комната):")
+        ## @brief Степень d строк H комнаты (уровень 2).
+        self.degree_var = tk.IntVar(value=1)
+        self.add_spinbox(bar, self.degree_var, 0, 3, 1, 3, padx=(2, 10))
         ## @brief Кнопка запуска.
         self.btn_run = self.add_button(bar, "Запустить", None, padx=4)
 
@@ -49,7 +53,7 @@ class FnnView(View):
         ## @brief Индикатор выполнения.
         self.progress = ttk.Progressbar(status_bar, mode="indeterminate", length=160)
         ## @brief Текст строки состояния.
-        self.status = tk.StringVar(value="Задайте r и нажмите «Запустить».")
+        self.status = tk.StringVar(value="Задайте r и d и нажмите «Запустить».")
         ttk.Label(status_bar, textvariable=self.status).pack(side=tk.LEFT)
 
         paned = ttk.PanedWindow(self.window, orient=tk.HORIZONTAL)

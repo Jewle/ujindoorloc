@@ -13,7 +13,7 @@ SVD-подпространства, комната внутри класса ч�
   3. уровень 2: для каждого класса берутся WAP, видимые в обучении на
      этаже, вход дополняется нулями до 4^n и нормируется к единичной длине;
      для каждой комнаты (здание, этаж, SPACEID) по её измерениям строятся
-     ортогональные ядра и первые r строк H по степени; комната отпечатка —
+     ортогональные ядра и строки H степени |k| <= d; комната отпечатка —
      комната с наибольшей энергией проекции, проекция считается по слоям.
 
 Основные классы:
@@ -33,7 +33,7 @@ from typing import Callable, Dict, List, Optional
 import numpy as np
 
 from .data import RssiNormalizer, UjiDataset
-from .fnn_core import FactorBases, OrthogonalKernels
+from .fnn_core import FactorBases, GradedIndex, OrthogonalKernels
 from .math_core import SubspaceClassifier
 
 
@@ -42,8 +42,10 @@ class FnnConfig:
     """!
     @brief Параметры эксперимента.
     """
-    ## @brief Ранг r: SVD-базиса класса и числа строк H комнаты.
+    ## @brief Ранг r SVD-базиса класса (уровень 1).
     rank: int = 5
+    ## @brief Степень d: строки H комнаты с |k| <= d (уровень 2).
+    degree: int = 1
     ## @brief Значение вместо нуля перед разложением измерений комнаты.
     eps: float = 1e-3
     ## @brief Зерно генератора случайных чисел (выбор человека для проверки).
@@ -109,7 +111,9 @@ class FnnReport:
     room_per_class: Dict[int, float] = field(default_factory=dict)
     ## @brief Умножений послойной проекции на одну комнату (с квадратами).
     layered_per_room: int = 0
-    ## @brief Умножений прямой проекции на одну комнату: r·N + r.
+    ## @brief Строк H на комнату (уровень 2).
+    rows_per_room: int = 0
+    ## @brief Умножений прямой проекции на одну комнату: q·N + q, q — строк H.
     direct_per_room: int = 0
     ## @brief Среднее число умножений уровня 2 на отпечаток (все комнаты класса).
     level2_mults: float = 0.0
@@ -130,7 +134,7 @@ class RoomLocalizer:
     @details Признаки — WAP, видимые в обучении на этом этаже, упорядоченные
     по комнате, где их средний уровень наибольший, внутри — по убыванию
     этого уровня; вход дополняется нулями до 4^n и нормируется к единичной
-    длине. Для каждой комнаты хранятся ядра и первые r строк H.
+    длине. Для каждой комнаты хранятся ядра и строки H степени не выше d.
     """
 
     def __init__(self, z_train: np.ndarray, room_train: np.ndarray, cfg: FnnConfig):
@@ -148,8 +152,8 @@ class RoomLocalizer:
         self.columns = seen[np.lexsort((-mean[:, seen].max(0), mean[:, seen].argmax(0)))]
         ## @brief Основания разрядов входа.
         self.p = FactorBases.for_length(len(self.columns))
-        ## @brief Число строк H комнаты.
-        self.rank = min(cfg.rank, self.length)
+        ## @brief Число строк H комнаты: строки со степенью |k| <= d.
+        self.rank = GradedIndex.count(cfg.degree, self.p)
         x_train = self.prepare(z_train)
         ## @brief Ядра комнат.
         self.kernels: List[OrthogonalKernels] = []
@@ -269,6 +273,8 @@ class FnnStudy:
         cfg, ds, rep = self.cfg, self.ds, self.report
         if cfg.rank < 1:
             raise ValueError("Ранг r должен быть не меньше 1")
+        if not 0 <= cfg.degree <= 3:
+            raise ValueError("Степень d должна быть от 0 до 3")
         space_col = ds.meta_column("SPACEID")
         user_col = ds.meta_column("USERID")
         if space_col is None or user_col is None:
@@ -289,7 +295,7 @@ class FnnStudy:
         rep.n_rooms = len(np.unique(room))
         rep.n_test_rooms = len(np.unique(room[test]))
         self.log("Двухуровневая локализация: класс через SVD, комната через ядра БНС")
-        self.log(f"Ранг r = {cfg.rank}")
+        self.log(f"Уровень 1: ранг r = {cfg.rank}; уровень 2: степень d = {cfg.degree}")
         self.log("Деление по людям: в комнате измерения одного человека — проверка")
         self.log(f"  обучение {rep.n_train}, проверка {rep.n_test}, "
                  f"комнат {rep.n_rooms}, из них в проверке {rep.n_test_rooms}")
@@ -297,7 +303,7 @@ class FnnStudy:
         pred_cls = self._level1(xn, cls, train, test)
 
         self.log("")
-        self.log("Уровень 2: комната внутри класса, первые r строк H")
+        self.log(f"Уровень 2: комната внутри класса, строки H с |k| <= {cfg.degree}")
         localizers: Dict[int, RoomLocalizer] = {}
         for c in np.unique(cls):
             m = train & (cls == c)
@@ -308,6 +314,8 @@ class FnnStudy:
                      f"WAP {len(loc.columns)}, вход {loc.length} = {'·'.join(map(str, loc.p))}")
         lengths = {loc.length for loc in localizers.values()}
         rep.length = lengths.pop() if len(lengths) == 1 else 0
+        rep.rows_per_room = next(iter(localizers.values())).rank
+        self.log(f"  строк H на комнату: {rep.rows_per_room}")
 
         self._level2(localizers, z, cls, room, pred_cls, np.flatnonzero(test), train, xy)
         rep.total_time = perf_counter() - t0
@@ -388,7 +396,8 @@ class FnnStudy:
         self.log("")
         self.log("Умножений уровня 2:")
         self.log(f"  на одну комнату по слоям (БНС)     {rep.layered_per_room}")
-        self.log(f"  на одну комнату прямо, r·N + r     {rep.direct_per_room}")
+        self.log(f"  на одну комнату прямо, q·N + q     {rep.direct_per_room}")
+        self.log(f"  (q = {rep.rows_per_room} строк H, N = {loc0.length})")
         self.log(f"  на отпечаток, все комнаты класса   {rep.level2_mults:.0f}")
         self.log("")
         self.log(f"Проверка: послойная проекция = прямое умножение на строки H, "

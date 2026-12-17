@@ -47,7 +47,7 @@ class FnnPlotter:
         ax.set_xticks(np.arange(3), names, fontsize=9)
         ax.set_ylim(0, 105)
         ax.set_ylabel("точность, %")
-        ax.set_title(f"r = {rep.cfg.rank}: {rep.n_test} отпечатков проверки, "
+        ax.set_title(f"r = {rep.cfg.rank}, d = {rep.cfg.degree}: {rep.n_test} отпечатков проверки, "
                      f"{rep.n_test_rooms} комнат; медиана ошибки {rep.median_error_m:.1f} м",
                      fontsize=10)
         ax.grid(axis="y", alpha=0.3)

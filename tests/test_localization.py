@@ -31,19 +31,21 @@ def test_localizer_recognizes_rooms(synthetic_dataset, seed):
     train = TrainTestSplit.by_user(room, user, np.random.default_rng(seed))
     loc = RoomLocalizer(z[train], room[train], FnnConfig())
     x = loc.prepare(z[~train])
-    assert loc.p == (4, 4, 4) and loc.rank == 5
+    assert loc.p == (4, 4, 4) and loc.rank == 4
     assert (loc.predict(x) == room[~train]).mean() >= 0.8
     assert loc.check(x) < 1e-12
     assert loc.orthogonality() < 1e-12
 
 
-@pytest.mark.parametrize("r", [1, 5, 10])
-def test_localizer_costs(synthetic_dataset, r):
+@pytest.mark.parametrize("d, r", [(0, 1), (1, 4), (2, 10), (3, 20)])
+def test_localizer_costs(synthetic_dataset, d, r):
     """!
-    @brief Базисы из r строк, число умножений = комнаты · (послойно + r).
+    @brief При p = (4, 4, 4) степень d даёт r = 1, 4, 10, 20 строк;
+    число умножений = комнаты · (послойно + r); r уровня 1 на это не влияет.
     """
     z, room, _ = class_data(synthetic_dataset, 1)
-    loc = RoomLocalizer(z, room, FnnConfig(rank=r))
+    loc = RoomLocalizer(z, room, FnnConfig(rank=2, degree=d))
+    assert loc.rank == r
     assert all(b.shape == (r, 64) for b in loc.bases)
     assert loc.cost() == len(loc.rooms) * loc.layered_per_room()
     assert loc.layered_per_room() == loc.kernels[0].project(np.zeros((1, 64)), r)[1] + r
@@ -89,7 +91,8 @@ def test_study_on_synthetic(synthetic_dataset, seed):
     assert rep.median_error_m < 3.0
     assert rep.max_check_error < 1e-12
     assert rep.max_orth_error < 1e-12
-    assert rep.direct_per_room == 5 * 64 + 5
+    assert rep.rows_per_room == 4
+    assert rep.direct_per_room == 4 * 64 + 4
     assert any("Проверка: H·Hᵀ = I" in line for line in rep.log_lines)
 
 
@@ -100,6 +103,14 @@ def test_study_is_reproducible(synthetic_dataset, seed):
     a = FnnStudy(synthetic_dataset, FnnConfig(seed=seed)).run()
     b = FnnStudy(synthetic_dataset, FnnConfig(seed=seed)).run()
     assert (a.room_acc, a.end_to_end_acc) == (b.room_acc, b.end_to_end_acc)
+
+
+def test_study_rejects_bad_degree(synthetic_dataset):
+    """!
+    @brief Степень d вне 0…3 — понятная ошибка.
+    """
+    with pytest.raises(ValueError):
+        FnnStudy(synthetic_dataset, FnnConfig(degree=4)).run()
 
 
 def test_study_requires_spaceid(synthetic_dataset):
