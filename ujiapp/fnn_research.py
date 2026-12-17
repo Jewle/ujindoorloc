@@ -28,7 +28,7 @@ SVD-подпространства, комната внутри класса ч�
 
 from dataclasses import dataclass, field
 from time import perf_counter
-from typing import Callable, Dict, List, Optional
+from typing import Callable, Dict, List, Optional, Tuple
 
 import numpy as np
 
@@ -111,6 +111,8 @@ class FnnReport:
     room_per_class: Dict[int, float] = field(default_factory=dict)
     ## @brief Умножений послойной проекции на одну комнату (с квадратами).
     layered_per_room: int = 0
+    ## @brief По классам: (метка, комнат, WAP, N).
+    class_rows: List[Tuple[int, int, int, int]] = field(default_factory=list)
     ## @brief Строк H на комнату (уровень 2).
     rows_per_room: int = 0
     ## @brief Умножений прямой проекции на одну комнату: q·N + q, q — строк H.
@@ -294,32 +296,23 @@ class FnnStudy:
         rep.n_train, rep.n_test = int(train.sum()), int(test.sum())
         rep.n_rooms = len(np.unique(room))
         rep.n_test_rooms = len(np.unique(room[test]))
-        self.log("Двухуровневая локализация: класс через SVD, комната через ядра БНС")
-        self.log(f"Уровень 1: ранг r = {cfg.rank}; уровень 2: степень d = {cfg.degree}")
-        self.log("Деление по людям: в комнате измерения одного человека — проверка")
-        self.log(f"  обучение {rep.n_train}, проверка {rep.n_test}, "
-                 f"комнат {rep.n_rooms}, из них в проверке {rep.n_test_rooms}")
 
         pred_cls = self._level1(xn, cls, train, test)
 
-        self.log("")
-        self.log(f"Уровень 2: комната внутри класса, строки H с |k| <= {cfg.degree}")
         localizers: Dict[int, RoomLocalizer] = {}
         for c in np.unique(cls):
             m = train & (cls == c)
             loc = RoomLocalizer(z[m], room[m], cfg)
             localizers[int(c)] = loc
+            rep.class_rows.append((int(c), len(loc.rooms), len(loc.columns), loc.length))
             rep.max_orth_error = max(rep.max_orth_error, loc.orthogonality())
-            self.log(f"  класс {c // 10}/{c % 10}: комнат {len(loc.rooms)}, "
-                     f"WAP {len(loc.columns)}, вход {loc.length} = {'·'.join(map(str, loc.p))}")
         lengths = {loc.length for loc in localizers.values()}
         rep.length = lengths.pop() if len(lengths) == 1 else 0
         rep.rows_per_room = next(iter(localizers.values())).rank
-        self.log(f"  строк H на комнату: {rep.rows_per_room}")
 
         self._level2(localizers, z, cls, room, pred_cls, np.flatnonzero(test), train, xy)
         rep.total_time = perf_counter() - t0
-        self.log(f"Время расчёта {rep.total_time:.1f} с")
+        self._write_report()
         return rep
 
     def _level1(self, xn: np.ndarray, cls: np.ndarray, train: np.ndarray,
@@ -341,10 +334,6 @@ class FnnStudy:
         rep.level1_mults = int(xn.shape[1] * r * len(clf.classes))
         rep.level1_per_class = {int(c): float((pred[true == c] == c).mean())
                                 for c in np.unique(true)}
-        self.log("")
-        self.log(f"Уровень 1: класс (здание+этаж) через SVD, все {xn.shape[1]} WAP")
-        self.log(f"  класс верно {100 * rep.level1_acc:.2f} %, здание "
-                 f"{100 * rep.level1_building:.2f} %, умножений {rep.level1_mults}")
         return pred
 
     def _level2(self, localizers: Dict[int, RoomLocalizer], z: np.ndarray, cls: np.ndarray,
@@ -387,19 +376,52 @@ class FnnStudy:
         rep.layered_per_room = loc0.layered_per_room()
         rep.direct_per_room = OrthogonalKernels.direct_multiplications(loc0.rank, loc0.length)
 
-        self.log("")
-        self.log("Точность (проверочная выборка J):")
-        self.log(f"  класс (здание+этаж), уровень 1     {100 * rep.level1_acc:6.1f} %")
-        self.log(f"  комната при истинном классе (A_кл) {100 * rep.room_acc:6.1f} %")
-        self.log(f"  класс и комната верны (A_скв)      {100 * rep.end_to_end_acc:6.1f} %")
-        self.log(f"  медиана ошибки положения (d_мед)   {rep.median_error_m:6.1f} м")
-        self.log("")
-        self.log("Умножений уровня 2:")
-        self.log(f"  на одну комнату по слоям (БНС)     {rep.layered_per_room}")
-        self.log(f"  на одну комнату прямо, q·N + q     {rep.direct_per_room}")
-        self.log(f"  (q = {rep.rows_per_room} строк H, N = {loc0.length})")
-        self.log(f"  на отпечаток, все комнаты класса   {rep.level2_mults:.0f}")
-        self.log("")
-        self.log(f"Проверка: послойная проекция = прямое умножение на строки H, "
-                 f"расхождение не больше {rep.max_check_error:.1e}")
-        self.log(f"Проверка: H·Hᵀ = I, отклонение не больше {rep.max_orth_error:.1e}")
+    def _write_report(self) -> None:
+        """!
+        @brief Текстовый отчёт: параметры, выборка, классы, результаты, контроль.
+        """
+        rep, cfg = self.report, self.cfg
+        lines = [
+            "Параметры",
+            f"  r      {cfg.rank:>10d}",
+            f"  d      {cfg.degree:>10d}",
+            f"  q      {rep.rows_per_room:>10d}",
+            f"  N      {rep.length:>10d}",
+            "",
+            "Выборка (деление по USERID)",
+            f"  S_обуч {rep.n_train:>10d}",
+            f"  |J|    {rep.n_test:>10d}",
+            f"  R      {rep.n_rooms:>10d}",
+            f"  R_J    {rep.n_test_rooms:>10d}",
+            "",
+            "Классы",
+            f"  {'класс':>5s} {'R_c':>5s} {'WAP':>5s} {'N':>5s} {'A_1, %':>7s} {'A_кл, %':>8s}",
+        ]
+        for c, rooms, wap, n in rep.class_rows:
+            a1 = 100 * rep.level1_per_class.get(c, float("nan"))
+            a2 = 100 * rep.room_per_class.get(c, float("nan"))
+            lines.append(f"  {c // 10:>3d}/{c % 10:<1d} {rooms:>5d} {wap:>5d} {n:>5d} "
+                         f"{a1:>7.1f} {a2:>8.1f}")
+        lines += [
+            "",
+            "Результаты на J",
+            f"  A_1, %      {100 * rep.level1_acc:>8.1f}",
+            f"  A_зд, %     {100 * rep.level1_building:>8.1f}",
+            f"  A_кл, %     {100 * rep.room_acc:>8.1f}",
+            f"  A_скв, %    {100 * rep.end_to_end_acc:>8.1f}",
+            f"  d_мед, м    {rep.median_error_m:>8.1f}",
+            "",
+            "Умножения",
+            f"  M_1         {rep.level1_mults:>8d}",
+            f"  M_слои      {rep.layered_per_room:>8d}",
+            f"  M_прям      {rep.direct_per_room:>8d}",
+            f"  M_2         {rep.level2_mults:>8.0f}",
+            "",
+            "Контроль",
+            f"  max|c_слои − c_прям|  {rep.max_check_error:.1e}",
+            f"  max|H·Hᵀ − I|         {rep.max_orth_error:.1e}",
+            "",
+            f"t, с  {rep.total_time:.1f}",
+        ]
+        for line in lines:
+            self.log(line)

@@ -64,7 +64,7 @@ def test_fnn_window(root):
     wait(root, lambda: model.report is not None and not model.running)
     root.update()
     assert model.cfg.rank == 4 and model.cfg.degree == 2
-    assert "комната при истинном классе" in ctl.view.log_text()
+    assert "A_кл, %" in ctl.view.log_text()
     assert set(ctl.view.panels) == set(FnnPlotter.TITLES)
     for panel in ctl.view.panels.values():
         assert panel.fig.axes
