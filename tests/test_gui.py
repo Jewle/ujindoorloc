@@ -46,7 +46,7 @@ def wait(root, cond, timeout=120.0):
 
 def test_fnn_window(root):
     """!
-    @brief Поля r = 5 и d = 1 по умолчанию; «Запустить» строит отчёт и графики.
+    @brief Поля r = 5, p = 4, d = 1 по умолчанию; «Запустить» строит отчёт и графики.
     """
     from conftest import synthetic_frame
     from ujiapp.controllers.fnn_controller import FnnController
@@ -59,11 +59,14 @@ def test_fnn_window(root):
     assert ctl.view.rank_var.get() == 5
     assert ctl.view.degree_var.get() == 1
     ctl.view.rank_var.set(4)
+    ctl.view.base_var.set(2)
+    ctl.view.selection_var.set("t")
     ctl.view.degree_var.set(2)
     ctl.run()
     wait(root, lambda: model.report is not None and not model.running)
     root.update()
-    assert model.cfg.rank == 4 and model.cfg.degree == 2
+    assert (model.cfg.rank, model.cfg.base, model.cfg.selection, model.cfg.degree) == \
+        (4, 2, "t", 2)
     assert "A_кл, %" in ctl.view.log_text()
     assert set(ctl.view.panels) == set(FnnPlotter.TITLES)
     for panel in ctl.view.panels.values():

@@ -20,9 +20,14 @@ u0 … u(n-1), u0 — младший разряд (reshape(p[::-1]) numpy). Яд
 старшие разряды (префикс), по которым выбирается ядро.
 """
 
-from typing import Dict, List, Sequence, Tuple
+from typing import Dict, List, Sequence, Tuple, Union
 
 import numpy as np
+
+## @brief Отбор строк H: сумма цифр метки |k| <= d.
+SELECT_DEGREE = "d"
+## @brief Отбор строк H: каждая цифра метки k_m < t (первые t столбцов каждой U).
+SELECT_DIRECTIONS = "t"
 
 
 class FactorBases:
@@ -148,6 +153,32 @@ class GradedIndex:
         return int((cls.grades(p) <= d).sum())
 
     @classmethod
+    def select(cls, p: Sequence[int], mode: str, value: int) -> np.ndarray:
+        """!
+        @brief Номера отобранных строк H в порядке order().
+        @param p Основания разрядов.
+        @param mode SELECT_DEGREE: |k| <= value; SELECT_DIRECTIONS: все k_m < value.
+        @param value d или t.
+        @return Номера строк.
+        """
+        order = cls.order(p)
+        if mode == SELECT_DEGREE:
+            return order[:cls.count(value, p)]
+        if mode == SELECT_DIRECTIONS:
+            return order[(cls.digits(order, p) < value).all(1)]
+        raise ValueError(f"Неизвестный отбор строк: {mode}")
+
+    @staticmethod
+    def max_value(p: Sequence[int], mode: str) -> int:
+        """!
+        @brief Наибольшее осмысленное значение d или t.
+        @param p Основания разрядов.
+        @param mode SELECT_DEGREE или SELECT_DIRECTIONS.
+        @return Σ(p_m − 1) для d, min(p) для t.
+        """
+        return sum(b - 1 for b in p) if mode == SELECT_DEGREE else min(p)
+
+    @classmethod
     def label(cls, i: int, p: Sequence[int]) -> str:
         """!
         @brief Запись строки k(n-1)…k0.
@@ -232,27 +263,37 @@ class OrthogonalKernels:
         """
         return self.rows(np.arange(self.length))
 
-    def basis(self, r: int) -> np.ndarray:
+    def _row_ids(self, r: Union[int, Sequence[int]]) -> np.ndarray:
         """!
-        @brief Первые r строк H в порядке GradedIndex.order().
-        @param r Число строк.
-        @return Матрица (r x N) с ортонормированными строками.
+        @brief Номера строк: число r — первые r в порядке GradedIndex.order().
+        @param r Число строк или номера строк.
+        @return Номера строк.
         """
-        return self.rows(GradedIndex.order(self.p)[:r])
+        if np.ndim(r) == 0:
+            return GradedIndex.order(self.p)[:int(r)]
+        return np.asarray(r, dtype=np.int64)
 
-    def project(self, x: np.ndarray, r: int) -> Tuple[np.ndarray, int]:
+    def basis(self, r: Union[int, Sequence[int]]) -> np.ndarray:
         """!
-        @brief Коэффициенты проекции на первые r строк H по слоям (БНС).
+        @brief Строки H: первые r в порядке GradedIndex.order() или заданные номера.
+        @param r Число строк или номера строк.
+        @return Матрица (q x N) с ортонормированными строками.
+        """
+        return self.rows(self._row_ids(r))
+
+    def project(self, x: np.ndarray, r: Union[int, Sequence[int]]) -> Tuple[np.ndarray, int]:
+        """!
+        @brief Коэффициенты проекции на строки H по слоям (БНС).
         @details g_0 = x; g_(m+1)(k_0…k_m; v) = Σ_(u_m) U_m,v[u_m, k_m]·g_m(k_0…k_(m-1); u_m, v).
         Вычисляются только ветви (k_0…k_m), которые входят в нужные строки.
         @param x Матрица входов (S x N).
-        @param r Число строк.
-        @return (коэффициенты S x r в порядке GradedIndex.order(),
+        @param r Число строк (первые r по order()) или номера строк.
+        @return (коэффициенты S x q в порядке строк,
         число умножений на один вход без возведения в квадрат).
         """
         x = np.atleast_2d(np.asarray(x, dtype=np.float64))
         s = len(x)
-        order = GradedIndex.order(self.p)[:r]
+        order = self._row_ids(r)
         need = [tuple(int(v) for v in row) for row in GradedIndex.digits(order, self.p)]
         g: Dict[Tuple[int, ...], np.ndarray] = {(): x.reshape((s,) + self.p[::-1])}
         mults = 0
@@ -269,13 +310,13 @@ class OrthogonalKernels:
             g = nxt
         return np.column_stack([g[row].reshape(s) for row in need]), mults
 
-    def layered_multiplications(self, r: int) -> int:
+    def layered_multiplications(self, r: Union[int, Sequence[int]]) -> int:
         """!
-        @brief Умножений на один вход: послойная проекция и квадраты r коэффициентов.
-        @param r Число строк.
+        @brief Умножений на один вход: послойная проекция и квадраты q коэффициентов.
+        @param r Число строк или номера строк.
         @return Число умножений.
         """
-        return self.project(np.zeros((1, self.length)), r)[1] + r
+        return self.project(np.zeros((1, self.length)), r)[1] + len(self._row_ids(r))
 
     @staticmethod
     def direct_multiplications(r: int, n_len: int) -> int:

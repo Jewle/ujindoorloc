@@ -105,12 +105,31 @@ def test_study_is_reproducible(synthetic_dataset, seed):
     assert (a.room_acc, a.end_to_end_acc) == (b.room_acc, b.end_to_end_acc)
 
 
+@pytest.mark.parametrize("base, selection, value, q", [
+    (4, "d", 1, 4), (4, "t", 2, 8), (2, "d", 1, 7), (2, "t", 1, 1), (8, "d", 2, 6)])
+def test_bases_and_selection(synthetic_dataset, seed, base, selection, value, q):
+    """!
+    @brief Основание p и отбор строк: число строк q, точность вычислений,
+    сквозная доля не выше уровня 1.
+    """
+    rep = FnnStudy(synthetic_dataset, FnnConfig(seed=seed, base=base, selection=selection,
+                                                degree=value)).run()
+    assert rep.rows_per_room == q
+    assert rep.max_check_error < 1e-12
+    assert rep.max_orth_error < 1e-12
+    assert rep.end_to_end_acc <= rep.level1_acc + 1e-12
+
+
 def test_study_rejects_bad_degree(synthetic_dataset):
     """!
-    @brief Степень d вне 0…3 — понятная ошибка.
+    @brief Недопустимые d, t, p — понятная ошибка.
     """
     with pytest.raises(ValueError):
-        FnnStudy(synthetic_dataset, FnnConfig(degree=4)).run()
+        FnnStudy(synthetic_dataset, FnnConfig(degree=-1)).run()
+    with pytest.raises(ValueError):
+        FnnStudy(synthetic_dataset, FnnConfig(selection="t", degree=0)).run()
+    with pytest.raises(ValueError):
+        FnnStudy(synthetic_dataset, FnnConfig(base=1)).run()
 
 
 def test_study_requires_spaceid(synthetic_dataset):

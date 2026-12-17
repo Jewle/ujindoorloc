@@ -151,3 +151,38 @@ def test_eps_replaces_zeros():
     x[:3] = 1.0
     th, a = MultiplicativeDecomposition.decompose(np.maximum(x, 1e-3), (4, 4))
     assert np.all(MultiplicativeDecomposition.compose(th, a, (4, 4)) > 0)
+
+
+def test_select_rows():
+    """!
+    @brief Отбор строк: по d — 1, 5, 15, 35 строк; по t — t^4 строк, у всех
+    цифры меньше t; при t = 2 метки из 0 и 1.
+    """
+    from ujiapp.fnn_core import SELECT_DEGREE, SELECT_DIRECTIONS
+    assert [len(GradedIndex.select(P4, SELECT_DEGREE, d)) for d in range(4)] == [1, 5, 15, 35]
+    assert [len(GradedIndex.select(P4, SELECT_DIRECTIONS, t)) for t in range(1, 5)] == \
+        [1, 16, 81, 256]
+    labels = {GradedIndex.label(i, P4) for i in GradedIndex.select(P4, SELECT_DIRECTIONS, 2)}
+    assert labels == {"".join(map(str, b)) for b in itertools.product((0, 1), repeat=4)}
+    assert GradedIndex.max_value(P4, SELECT_DEGREE) == 12
+    assert GradedIndex.max_value((2, 3, 4), SELECT_DIRECTIONS) == 2
+    with pytest.raises(ValueError):
+        GradedIndex.select(P4, "x", 1)
+
+
+@pytest.mark.parametrize("p", [(2,) * 8, (16, 16), (4, 4, 16), (3, 3, 3, 3, 3)])
+def test_other_bases(seed, p):
+    """!
+    @brief Другие основания: H ортогональна, послойная проекция на строки
+    отбора t = 2 совпадает с прямой.
+    """
+    from ujiapp.fnn_core import SELECT_DIRECTIONS
+    n = int(np.prod(p))
+    rng = np.random.default_rng(seed)
+    x = rng.random((6, n)) * (rng.random((6, n)) > 0.4)
+    k = OrthogonalKernels(x, p)
+    h = k.matrix()
+    assert np.abs(h @ h.T - np.eye(n)).max() < 1e-12
+    rows = GradedIndex.select(p, SELECT_DIRECTIONS, 2)
+    c, _ = k.project(x, rows)
+    assert np.abs(c - x @ k.basis(rows).T).max() < 1e-12

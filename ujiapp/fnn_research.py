@@ -33,7 +33,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 import numpy as np
 
 from .data import RssiNormalizer, UjiDataset
-from .fnn_core import FactorBases, GradedIndex, OrthogonalKernels
+from .fnn_core import SELECT_DEGREE, SELECT_DIRECTIONS, FactorBases, GradedIndex, OrthogonalKernels
 from .math_core import SubspaceClassifier
 
 
@@ -44,7 +44,11 @@ class FnnConfig:
     """
     ## @brief Ранг r SVD-базиса класса (уровень 1).
     rank: int = 5
-    ## @brief Степень d: строки H комнаты с |k| <= d (уровень 2).
+    ## @brief Основание разрядов p: N — наименьшее p^n, не меньшее числа WAP класса.
+    base: int = 4
+    ## @brief Отбор строк H: SELECT_DEGREE (|k| <= d) или SELECT_DIRECTIONS (все k_m < t).
+    selection: str = SELECT_DEGREE
+    ## @brief Значение d или t.
     degree: int = 1
     ## @brief Значение вместо нуля перед разложением измерений комнаты.
     eps: float = 1e-3
@@ -111,14 +115,16 @@ class FnnReport:
     room_per_class: Dict[int, float] = field(default_factory=dict)
     ## @brief Умножений послойной проекции на одну комнату (с квадратами).
     layered_per_room: int = 0
-    ## @brief По классам: (метка, комнат, WAP, N).
-    class_rows: List[Tuple[int, int, int, int]] = field(default_factory=list)
+    ## @brief По классам: (метка, комнат, WAP, N, q, M_слои, M_прям).
+    class_rows: List[Tuple[int, int, int, int, int, int, int]] = field(default_factory=list)
     ## @brief Строк H на комнату (уровень 2).
     rows_per_room: int = 0
     ## @brief Умножений прямой проекции на одну комнату: q·N + q, q — строк H.
     direct_per_room: int = 0
     ## @brief Среднее число умножений уровня 2 на отпечаток (все комнаты класса).
     level2_mults: float = 0.0
+    ## @brief Среднее число умножений уровня 2 на отпечаток при прямой проекции.
+    level2_direct_mults: float = 0.0
     ## @brief Наибольшее расхождение послойной и прямой проекции.
     max_check_error: float = 0.0
     ## @brief Наибольшее отклонение H·Hᵀ от единичной матрицы.
@@ -135,8 +141,8 @@ class RoomLocalizer:
 
     @details Признаки — WAP, видимые в обучении на этом этаже, упорядоченные
     по комнате, где их средний уровень наибольший, внутри — по убыванию
-    этого уровня; вход дополняется нулями до 4^n и нормируется к единичной
-    длине. Для каждой комнаты хранятся ядра и строки H степени не выше d.
+    этого уровня; вход дополняется нулями до p^n и нормируется к единичной
+    длине. Для каждой комнаты хранятся ядра и отобранные строки H.
     """
 
     def __init__(self, z_train: np.ndarray, room_train: np.ndarray, cfg: FnnConfig):
@@ -153,9 +159,13 @@ class RoomLocalizer:
         ## @brief Номера столбцов WAP, подаваемых на вход.
         self.columns = seen[np.lexsort((-mean[:, seen].max(0), mean[:, seen].argmax(0)))]
         ## @brief Основания разрядов входа.
-        self.p = FactorBases.for_length(len(self.columns))
-        ## @brief Число строк H комнаты: строки со степенью |k| <= d.
-        self.rank = GradedIndex.count(cfg.degree, self.p)
+        self.p = FactorBases.for_length(len(self.columns), cfg.base)
+        ## @brief Номера отобранных строк H.
+        self.row_ids = GradedIndex.select(self.p, cfg.selection,
+                                          min(cfg.degree, GradedIndex.max_value(self.p,
+                                                                                cfg.selection)))
+        ## @brief Число строк H комнаты q.
+        self.rank = len(self.row_ids)
         x_train = self.prepare(z_train)
         ## @brief Ядра комнат.
         self.kernels: List[OrthogonalKernels] = []
@@ -164,7 +174,7 @@ class RoomLocalizer:
         for q in self.rooms:
             k = OrthogonalKernels(x_train[room_train == q], self.p, cfg.eps)
             self.kernels.append(k)
-            self.bases.append(k.basis(self.rank))
+            self.bases.append(k.basis(self.row_ids))
 
     @property
     def length(self) -> int:
@@ -192,7 +202,7 @@ class RoomLocalizer:
         @param x Матрица (S x N) после prepare().
         @return Матрица (S x число комнат).
         """
-        return np.column_stack([(k.project(x, self.rank)[0] ** 2).sum(1)
+        return np.column_stack([(k.project(x, self.row_ids)[0] ** 2).sum(1)
                                 for k in self.kernels])
 
     def predict(self, x: np.ndarray) -> np.ndarray:
@@ -209,24 +219,26 @@ class RoomLocalizer:
         @param x Матрица (S x N) после prepare().
         @return Наибольшее отклонение коэффициентов.
         """
-        return max(float(np.abs(k.project(x, self.rank)[0] - x @ h.T).max())
+        return max(float(np.abs(k.project(x, self.row_ids)[0] - x @ h.T).max())
                    for k, h in zip(self.kernels, self.bases))
 
     def orthogonality(self) -> float:
         """!
-        @brief Наибольшее отклонение H·Hᵀ от единичной матрицы по комнатам.
+        @brief Наибольшее отклонение H·Hᵀ от единичной матрицы: полная H
+        первой комнаты класса и отобранные строки всех комнат.
         @return Число.
         """
-        eye = np.eye(self.length)
-        return max(float(np.abs(h @ h.T - eye).max())
-                   for h in (k.matrix() for k in self.kernels))
+        h = self.kernels[0].matrix()
+        err = float(np.abs(h @ h.T - np.eye(self.length)).max())
+        eye = np.eye(self.rank)
+        return max([err] + [float(np.abs(b @ b.T - eye).max()) for b in self.bases])
 
     def layered_per_room(self) -> int:
         """!
         @brief Умножений послойной проекции на одну комнату (с квадратами).
         @return Число.
         """
-        return self.kernels[0].layered_multiplications(self.rank)
+        return self.kernels[0].layered_multiplications(self.row_ids)
 
     def cost(self) -> int:
         """!
@@ -275,8 +287,12 @@ class FnnStudy:
         cfg, ds, rep = self.cfg, self.ds, self.report
         if cfg.rank < 1:
             raise ValueError("Ранг r должен быть не меньше 1")
-        if not 0 <= cfg.degree <= 3:
-            raise ValueError("Степень d должна быть от 0 до 3")
+        if cfg.base < 2:
+            raise ValueError("Основание p должно быть не меньше 2")
+        if cfg.selection not in (SELECT_DEGREE, SELECT_DIRECTIONS):
+            raise ValueError(f"Неизвестный отбор строк: {cfg.selection}")
+        if cfg.degree < (0 if cfg.selection == SELECT_DEGREE else 1):
+            raise ValueError("d должно быть не меньше 0, t — не меньше 1")
         space_col = ds.meta_column("SPACEID")
         user_col = ds.meta_column("USERID")
         if space_col is None or user_col is None:
@@ -304,7 +320,10 @@ class FnnStudy:
             m = train & (cls == c)
             loc = RoomLocalizer(z[m], room[m], cfg)
             localizers[int(c)] = loc
-            rep.class_rows.append((int(c), len(loc.rooms), len(loc.columns), loc.length))
+            rep.class_rows.append((int(c), len(loc.rooms), len(loc.columns), loc.length,
+                                   loc.rank, loc.layered_per_room(),
+                                   OrthogonalKernels.direct_multiplications(loc.rank,
+                                                                            loc.length)))
             rep.max_orth_error = max(rep.max_orth_error, loc.orthogonality())
         lengths = {loc.length for loc in localizers.values()}
         rep.length = lengths.pop() if len(lengths) == 1 else 0
@@ -354,7 +373,7 @@ class FnnStudy:
         true_cls, true_room = cls[test_idx], room[test_idx]
         given = np.zeros(len(test_idx), dtype=int)
         e2e = np.zeros(len(test_idx), dtype=int)
-        mults = 0.0
+        mults = direct = 0.0
         for c, loc in localizers.items():
             sel = true_cls == c
             if sel.any():
@@ -366,6 +385,8 @@ class FnnStudy:
             if sel.any():
                 e2e[sel] = loc.predict(loc.prepare(z[test_idx[sel]]))
                 mults += loc.cost() * sel.sum()
+                direct += len(loc.rooms) * OrthogonalKernels.direct_multiplications(
+                    loc.rank, loc.length) * sel.sum()
         centers = {int(q): xy[train & (room == q)].mean(0) for q in np.unique(room[train])}
         dist = np.linalg.norm(np.array([centers[int(q)] for q in e2e]) - xy[test_idx], axis=1)
         loc0 = next(iter(localizers.values()))
@@ -373,6 +394,7 @@ class FnnStudy:
         rep.end_to_end_acc = float((e2e == true_room).mean())
         rep.median_error_m = float(np.median(dist))
         rep.level2_mults = mults / len(test_idx)
+        rep.level2_direct_mults = direct / len(test_idx)
         rep.layered_per_room = loc0.layered_per_room()
         rep.direct_per_room = OrthogonalKernels.direct_multiplications(loc0.rank, loc0.length)
 
@@ -384,9 +406,8 @@ class FnnStudy:
         lines = [
             "Параметры",
             f"  r      {cfg.rank:>10d}",
-            f"  d      {cfg.degree:>10d}",
-            f"  q      {rep.rows_per_room:>10d}",
-            f"  N      {rep.length:>10d}",
+            f"  p      {cfg.base:>10d}",
+            f"  {cfg.selection:<6s} {cfg.degree:>10d}",
             "",
             "Выборка (деление по USERID)",
             f"  S_обуч {rep.n_train:>10d}",
@@ -395,13 +416,14 @@ class FnnStudy:
             f"  R_J    {rep.n_test_rooms:>10d}",
             "",
             "Классы",
-            f"  {'класс':>5s} {'R_c':>5s} {'WAP':>5s} {'N':>5s} {'A_1, %':>7s} {'A_кл, %':>8s}",
+            f"  {'класс':>5s} {'R_c':>4s} {'WAP':>4s} {'N':>5s} {'q':>4s} {'M_слои':>7s} "
+            f"{'M_прям':>7s} {'A_1, %':>7s} {'A_кл, %':>8s}",
         ]
-        for c, rooms, wap, n in rep.class_rows:
+        for c, rooms, wap, n, q, ml, md in rep.class_rows:
             a1 = 100 * rep.level1_per_class.get(c, float("nan"))
             a2 = 100 * rep.room_per_class.get(c, float("nan"))
-            lines.append(f"  {c // 10:>3d}/{c % 10:<1d} {rooms:>5d} {wap:>5d} {n:>5d} "
-                         f"{a1:>7.1f} {a2:>8.1f}")
+            lines.append(f"  {c // 10:>3d}/{c % 10:<1d} {rooms:>4d} {wap:>4d} {n:>5d} {q:>4d} "
+                         f"{ml:>7d} {md:>7d} {a1:>7.1f} {a2:>8.1f}")
         lines += [
             "",
             "Результаты на J",
@@ -413,9 +435,8 @@ class FnnStudy:
             "",
             "Умножения",
             f"  M_1         {rep.level1_mults:>8d}",
-            f"  M_слои      {rep.layered_per_room:>8d}",
-            f"  M_прям      {rep.direct_per_room:>8d}",
             f"  M_2         {rep.level2_mults:>8.0f}",
+            f"  M_2,прям    {rep.level2_direct_mults:>8.0f}",
             "",
             "Контроль",
             f"  max|c_слои − c_прям|  {rep.max_check_error:.1e}",
