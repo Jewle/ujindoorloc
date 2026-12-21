@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """!
 @file fnn_view.py
-@brief Окно «БНС»: параметры r, p, отбор строк H, консоль и графики.
+@brief Окно «БНС»: параметры r, p, консоль и графики.
 """
 
 import tkinter as tk
@@ -16,7 +16,7 @@ class FnnView(View):
     @brief Виджеты окна «БНС».
 
     @details
-    - верхняя панель: «r (класс)», «p», «отбор» (d или t) и его значение, «Запустить», справа — «Сохранить отчёт» и
+    - верхняя панель: «r (класс)», «p», «Запустить», справа — «Сохранить отчёт» и
       «Сохранить графики»;
     - слева — консоль (текстовый отчёт моноширинным шрифтом), справа —
       вкладки графиков;
@@ -45,13 +45,6 @@ class FnnView(View):
         ## @brief Основание разрядов p (уровень 2).
         self.base_var = tk.IntVar(value=4)
         self.add_spinbox(bar, self.base_var, 2, 16, 1, 3, padx=(2, 10))
-        self.add_label(bar, "отбор:")
-        ## @brief Отбор строк H: "d" — |k| <= d, "t" — все k_m < t.
-        self.selection_var = tk.StringVar(value="d")
-        self.add_combobox(bar, self.selection_var, 3, ["d", "t"], padx=(2, 4))
-        ## @brief Значение d или t.
-        self.degree_var = tk.IntVar(value=1)
-        self.add_spinbox(bar, self.degree_var, 0, 64, 1, 3, padx=(0, 10))
         ## @brief Кнопка запуска.
         self.btn_run = self.add_button(bar, "Запустить", None, padx=4)
 

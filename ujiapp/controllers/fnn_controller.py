@@ -42,8 +42,6 @@ class FnnController(Controller):
         cfg = model.cfg
         view.rank_var.set(cfg.rank)
         view.base_var.set(cfg.base)
-        view.selection_var.set(cfg.selection)
-        view.degree_var.set(cfg.degree)
         view.bind_commands(self.run, self.save_report, self.save_png)
         view.on_close(self.close)
         self.listen("started", self._on_started)
@@ -79,7 +77,6 @@ class FnnController(Controller):
             return
         try:
             rank = int(self.view.rank_var.get())
-            degree = int(self.view.degree_var.get())
             base = int(self.view.base_var.get())
         except (ValueError, tk.TclError) as exc:
             self.view.show_error("Параметры", f"Неверное число: {exc}")
@@ -87,17 +84,10 @@ class FnnController(Controller):
         if rank < 1:
             self.view.show_error("Параметры", "r должен быть не меньше 1.")
             return
-        selection = self.view.selection_var.get()
-        if selection not in ("d", "t"):
-            self.view.show_error("Параметры", "Отбор: d или t.")
-            return
         if base < 2:
             self.view.show_error("Параметры", "p должно быть не меньше 2.")
             return
-        if degree < (0 if selection == "d" else 1):
-            self.view.show_error("Параметры", "d не меньше 0, t не меньше 1.")
-            return
-        self.model.cfg = FnnConfig(rank=rank, base=base, selection=selection, degree=degree)
+        self.model.cfg = FnnConfig(rank=rank, base=base)
         self.model.start()
         self._start_polling()
 

@@ -57,16 +57,13 @@ def test_fnn_window(root):
     model = FnnModel(UjiDataset(synthetic_frame(0)))
     ctl = FnnController.open(model, root)
     assert ctl.view.rank_var.get() == 5
-    assert ctl.view.degree_var.get() == 1
     ctl.view.rank_var.set(4)
     ctl.view.base_var.set(2)
-    ctl.view.selection_var.set("t")
-    ctl.view.degree_var.set(2)
     ctl.run()
     wait(root, lambda: model.report is not None and not model.running)
     root.update()
     assert (model.cfg.rank, model.cfg.base, model.cfg.selection, model.cfg.degree) == \
-        (4, 2, "t", 2)
+        (4, 2, "d", 1)
     assert "Комната при верном классе" in ctl.view.log_text()
     assert set(ctl.view.panels) == set(FnnPlotter.TITLES)
     for panel in ctl.view.panels.values():

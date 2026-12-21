@@ -46,7 +46,7 @@ class FnnPlotter:
         ax.set_xticks(np.arange(3), names, fontsize=10)
         ax.set_ylim(0, 105)
         ax.set_ylabel("доля верных решений, %")
-        ax.set_title(f"r = {rep.cfg.rank}, p = {rep.cfg.base}, {rep.cfg.selection} = {rep.cfg.degree}",
+        ax.set_title(f"r = {rep.cfg.rank}, p = {rep.cfg.base}",
                      fontsize=10)
         ax.grid(axis="y", alpha=0.3)
         fig.tight_layout()
@@ -70,7 +70,7 @@ class FnnPlotter:
         ax.set_xlabel("класс (здание/этаж)")
         ax.set_ylabel("доля верных решений, %")
         ax.set_ylim(0, 105)
-        ax.set_title(f"r = {rep.cfg.rank}, p = {rep.cfg.base}, {rep.cfg.selection} = {rep.cfg.degree}", fontsize=10)
+        ax.set_title(f"r = {rep.cfg.rank}, p = {rep.cfg.base}", fontsize=10)
         ax.legend(fontsize=8, loc="center right")
         ax.grid(alpha=0.3)
         fig.tight_layout()

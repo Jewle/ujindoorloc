@@ -403,12 +403,10 @@ class FnnStudy:
         @brief Текстовый отчёт: параметры, выборка, классы, доли верных решений, умножения.
         """
         rep, cfg = self.report, self.cfg
-        sel = f"Отбор строк H, {cfg.selection}"
         lines = [
             "Параметры",
             f"  Ранг подпространства класса      {cfg.rank:>8d}",
             f"  Основание разрядов               {cfg.base:>8d}",
-            f"  {sel:<33s}{cfg.degree:>8d}",
             "",
             "Выборка",
             f"  Измерений в обучении             {rep.n_train:>8d}",
