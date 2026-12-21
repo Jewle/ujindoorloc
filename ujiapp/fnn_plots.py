@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """!
 @file fnn_plots.py
-@brief Графики окна «БНС»: доли верных решений A_1, A_кл, A_скв и их значения по классам.
+@brief Графики окна «БНС»: доли верных решений и их значения по классам.
 """
 
 from typing import Callable, Dict
@@ -30,13 +30,13 @@ class FnnPlotter:
     @staticmethod
     def accuracy(fig: Figure, rep: FnnReport) -> None:
         """!
-        @brief Столбцы A_1, A_кл, A_скв.
+        @brief Доли верных решений: класс, комната при верном и при найденном классе.
         @param fig Фигура.
         @param rep Отчёт.
         """
         fig.clear()
         ax = fig.add_subplot(111)
-        names = ["A_1", "A_кл", "A_скв"]
+        names = ["класс", "комната\nпри верном классе", "комната\nпри найденном классе"]
         vals = [100 * rep.level1_acc, 100 * rep.room_acc, 100 * rep.end_to_end_acc]
         bars = ax.bar(np.arange(3), vals, 0.5, color="tab:blue")
         for b in bars:
@@ -46,15 +46,15 @@ class FnnPlotter:
         ax.set_xticks(np.arange(3), names, fontsize=10)
         ax.set_ylim(0, 105)
         ax.set_ylabel("доля верных решений, %")
-        ax.set_title(f"r = {rep.cfg.rank}, p = {rep.cfg.base}, {rep.cfg.selection} = {rep.cfg.degree}, "
-                     f"|J| = {rep.n_test}", fontsize=10)
+        ax.set_title(f"r = {rep.cfg.rank}, p = {rep.cfg.base}, {rep.cfg.selection} = {rep.cfg.degree}",
+                     fontsize=10)
         ax.grid(axis="y", alpha=0.3)
         fig.tight_layout()
 
     @staticmethod
     def per_class(fig: Figure, rep: FnnReport) -> None:
         """!
-        @brief A_1 и A_кл по классам.
+        @brief Доли верных решений для класса и комнаты по классам.
         @param fig Фигура.
         @param rep Отчёт.
         """
@@ -63,9 +63,9 @@ class FnnPlotter:
         classes = sorted(rep.level1_per_class)
         x = np.arange(len(classes))
         ax.plot(x, [100 * rep.level1_per_class[c] for c in classes], "k--o", ms=4,
-                label="A_1")
+                label="класс")
         ax.plot(x, [100 * rep.room_per_class.get(c, np.nan) for c in classes], "-o", ms=4,
-                label="A_кл")
+                label="комната при верном классе")
         ax.set_xticks(x, [f"{c // 10}/{c % 10}" for c in classes])
         ax.set_xlabel("класс (здание/этаж)")
         ax.set_ylabel("доля верных решений, %")

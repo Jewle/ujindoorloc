@@ -93,7 +93,8 @@ def test_study_on_synthetic(synthetic_dataset, seed):
     assert rep.max_orth_error < 1e-12
     assert rep.rows_per_room == 4
     assert rep.direct_per_room == 4 * 64 + 4
-    assert any("max|H·Hᵀ − I|" in line for line in rep.log_lines)
+    assert any("Комната при верном классе" in line for line in rep.log_lines)
+    assert not any("max|" in line for line in rep.log_lines)
 
 
 def test_study_is_reproducible(synthetic_dataset, seed):

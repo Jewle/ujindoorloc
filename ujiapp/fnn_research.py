@@ -400,49 +400,47 @@ class FnnStudy:
 
     def _write_report(self) -> None:
         """!
-        @brief Текстовый отчёт: параметры, выборка, классы, результаты, контроль.
+        @brief Текстовый отчёт: параметры, выборка, классы, доли верных решений, умножения.
         """
         rep, cfg = self.report, self.cfg
+        sel = f"Отбор строк H, {cfg.selection}"
         lines = [
             "Параметры",
-            f"  r      {cfg.rank:>10d}",
-            f"  p      {cfg.base:>10d}",
-            f"  {cfg.selection:<6s} {cfg.degree:>10d}",
+            f"  Ранг подпространства класса      {cfg.rank:>8d}",
+            f"  Основание разрядов               {cfg.base:>8d}",
+            f"  {sel:<33s}{cfg.degree:>8d}",
             "",
-            "Выборка (деление по USERID)",
-            f"  S_обуч {rep.n_train:>10d}",
-            f"  |J|    {rep.n_test:>10d}",
-            f"  R      {rep.n_rooms:>10d}",
-            f"  R_J    {rep.n_test_rooms:>10d}",
+            "Выборка",
+            f"  Измерений в обучении             {rep.n_train:>8d}",
+            f"  Измерений в проверке             {rep.n_test:>8d}",
+            f"  Комнат всего                     {rep.n_rooms:>8d}",
+            f"  Комнат в проверке                {rep.n_test_rooms:>8d}",
             "",
             "Классы",
-            f"  {'класс':>5s} {'R_c':>4s} {'WAP':>4s} {'N':>5s} {'q':>4s} {'M_слои':>7s} "
-            f"{'M_прям':>7s} {'A_1, %':>7s} {'A_кл, %':>8s}",
+            f"  {'здание/этаж':>11s} {'комнат':>7s} {'WAP':>5s} {'длина':>6s} {'строк H':>8s} "
+            f"{'класс, %':>9s} {'комната, %':>11s}",
         ]
         for c, rooms, wap, n, q, ml, md in rep.class_rows:
             a1 = 100 * rep.level1_per_class.get(c, float("nan"))
             a2 = 100 * rep.room_per_class.get(c, float("nan"))
-            lines.append(f"  {c // 10:>3d}/{c % 10:<1d} {rooms:>4d} {wap:>4d} {n:>5d} {q:>4d} "
-                         f"{ml:>7d} {md:>7d} {a1:>7.1f} {a2:>8.1f}")
+            lines.append(f"  {c // 10:>9d}/{c % 10:<1d} {rooms:>7d} {wap:>5d} {n:>6d} {q:>8d} "
+                         f"{a1:>9.1f} {a2:>11.1f}")
         lines += [
             "",
-            "Результаты на J",
-            f"  A_1, %      {100 * rep.level1_acc:>8.1f}",
-            f"  A_зд, %     {100 * rep.level1_building:>8.1f}",
-            f"  A_кл, %     {100 * rep.room_acc:>8.1f}",
-            f"  A_скв, %    {100 * rep.end_to_end_acc:>8.1f}",
-            f"  d_мед, м    {rep.median_error_m:>8.1f}",
+            "Доля верных решений, %",
+            f"  Здание                           {100 * rep.level1_building:>8.1f}",
+            f"  Класс (здание и этаж)            {100 * rep.level1_acc:>8.1f}",
+            f"  Комната при верном классе        {100 * rep.room_acc:>8.1f}",
+            f"  Комната при найденном классе     {100 * rep.end_to_end_acc:>8.1f}",
             "",
-            "Умножения",
-            f"  M_1         {rep.level1_mults:>8d}",
-            f"  M_2         {rep.level2_mults:>8.0f}",
-            f"  M_2,прям    {rep.level2_direct_mults:>8.0f}",
+            f"Медианная ошибка, м                {rep.median_error_m:>8.1f}",
             "",
-            "Контроль",
-            f"  max|c_слои − c_прям|  {rep.max_check_error:.1e}",
-            f"  max|H·Hᵀ − I|         {rep.max_orth_error:.1e}",
+            "Умножений на одно измерение",
+            f"  Поиск класса                     {rep.level1_mults:>8d}",
+            f"  Поиск комнаты, по слоям          {rep.level2_mults:>8.0f}",
+            f"  Поиск комнаты, напрямую          {rep.level2_direct_mults:>8.0f}",
             "",
-            f"t, с  {rep.total_time:.1f}",
+            f"Время расчёта, с                   {rep.total_time:>8.1f}",
         ]
         for line in lines:
             self.log(line)
