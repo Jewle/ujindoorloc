@@ -9,7 +9,8 @@
 import numpy as np
 import pytest
 
-from ujiapp.data import UjiDataset
+from ujiapp.data import RssiNormalizer, UjiDataset
+from ujiapp.fnn_core import FactorBases, MultiplicativeDecomposition
 from ujiapp.fnn_research import FnnConfig, FnnStudy
 
 
@@ -38,3 +39,18 @@ def test_real_subset(subset, seed):
     assert rep.end_to_end_acc <= rep.level1_acc + 1e-12
     assert np.isfinite(rep.median_error_m)
     assert rep.level2_mults == pytest.approx(793 * 60, rel=0.2)
+
+
+def test_full_vectors_restored(real_frame):
+    """!
+    @brief Все отпечатки из 520 WAP восстанавливаются из сомножителей 8·5·13.
+    """
+    norm = RssiNormalizer()
+    x = norm.normalize_rows(norm.unit(UjiDataset(real_frame).wap_matrix()))
+    p = FactorBases.FULL_520
+    assert x.shape[1] == 520
+    err = 0.0
+    for f in x:
+        th, a = MultiplicativeDecomposition.decompose(f, p)
+        err = max(err, np.abs(MultiplicativeDecomposition.compose(th, a, p) - f).max())
+    assert err < 1e-14

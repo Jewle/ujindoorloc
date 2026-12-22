@@ -34,6 +34,8 @@ class FactorBases:
     """!
     @brief Основания разрядов для входа БНС.
     """
+    ## @brief Основания полного отпечатка: 520 = 8·5·13, p0 = 8 — младший разряд.
+    FULL_520: Tuple[int, ...] = (8, 5, 13)
 
     @staticmethod
     def for_length(n: int, base: int = 4) -> Tuple[int, ...]:
